@@ -408,7 +408,7 @@ export function TraceApp() {
         </div>
       </div>
 
-      {mapFeatures.features.length > 0 ? (
+      {mapFeatures.features.length > 0 && areaSummary ? (
         <div className="map-dock">
           <AreaPill label={t("Field")} summary={areaSummary} metric={unit === "m"} />
         </div>
@@ -595,7 +595,7 @@ export function TraceApp() {
                 {running ? t("Delineating…") : t("Delineate")}
               </Button>
               {running ? (
-                <Button variant="outline" onClick={stopRun}>
+                <Button variant="secondary" onClick={stopRun}>
                   {t("Stop")}
                 </Button>
               ) : null}
@@ -656,15 +656,15 @@ export function TraceApp() {
 
               <h2 className="mb-1.5 text-sm font-medium">{t("Export")}</h2>
               <div className="grid grid-cols-3 gap-1.5">
-                <Button size="sm" variant="outline" onClick={() => void handleExport("geojson")}>
+                <Button size="sm" variant="secondary" onClick={() => void handleExport("geojson")}>
                   <Download className="mr-1 h-3.5 w-3.5" />
                   {t("GeoJSON")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => void handleExport("shp")}>
+                <Button size="sm" variant="secondary" onClick={() => void handleExport("shp")}>
                   <Download className="mr-1 h-3.5 w-3.5" />
                   {t("Shapefile ZIP")}
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => void handleExport("csv")}>
+                <Button size="sm" variant="secondary" onClick={() => void handleExport("csv")}>
                   <Download className="mr-1 h-3.5 w-3.5" />
                   {t("Field book CSV")}
                 </Button>

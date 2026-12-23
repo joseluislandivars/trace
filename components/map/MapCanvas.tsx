@@ -1,9 +1,9 @@
 "use client";
 
 import "maplibre-gl/dist/maplibre-gl.css";
-import maplibregl from "maplibre-gl";
+import { LngLatBounds, Map, ScaleControl, type GeoJSONSource, type ImageSource } from "maplibre-gl";
 import { useEffect, useRef } from "react";
-import { basemapStyle, type BasemapId } from "@/components/map/basemaps";
+import { BASEMAPS, type BasemapId } from "@/components/map/basemaps";
 import type { Position } from "@/lib/geometry";
 
 export type MapOverlayImage = {
@@ -45,8 +45,8 @@ const EMPTY_FC: MapFeatureCollection = { type: "FeatureCollection", features: []
 
 export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey, zoom, onSelect }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const scaleRef = useRef<maplibregl.ScaleControl | null>(null);
+  const mapRef = useRef<Map | null>(null);
+  const scaleRef = useRef<ScaleControl | null>(null);
   const onSelectRef = useRef(onSelect);
   useEffect(() => {
     onSelectRef.current = onSelect;
@@ -55,14 +55,14 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const map = new maplibregl.Map({
+    const map = new Map({
       container: el,
-      style: basemapStyle(basemap),
+      style: BASEMAPS[basemap],
       center: [-97.5611, 27.7786],
       zoom: 2,
       attributionControl: { compact: true },
     });
-    const scale = new maplibregl.ScaleControl({ maxWidth: 120, unit: metric ? "metric" : "imperial" });
+    const scale = new ScaleControl({ maxWidth: 120, unit: metric ? "metric" : "imperial" });
     map.addControl(scale, "bottom-left");
     scaleRef.current = scale;
     mapRef.current = map;
@@ -150,7 +150,7 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    map.setStyle(basemapStyle(basemap));
+    map.setStyle(BASEMAPS[basemap]);
   }, [basemap]);
 
   useEffect(() => {
@@ -168,7 +168,7 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
-    const src = map.getSource("trace-mosaic") as maplibregl.ImageSource | undefined;
+    const src = map.getSource("trace-mosaic") as ImageSource | undefined;
     if (!image) {
       if (map.getLayer("trace-mosaic-layer")) map.removeLayer("trace-mosaic-layer");
       if (src) map.removeSource("trace-mosaic");
@@ -194,7 +194,7 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const src = map.getSource("trace-boxes") as maplibregl.GeoJSONSource | undefined;
+    const src = map.getSource("trace-boxes") as GeoJSONSource | undefined;
     if (src) src.setData(features ?? EMPTY_FC);
   }, [features]);
 
@@ -213,7 +213,7 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
       pts.push(...f.geometry.coordinates[0]);
     }
     if (!pts.length) return;
-    const bounds = new maplibregl.LngLatBounds(pts[0], pts[0]);
+    const bounds = new LngLatBounds(pts[0], pts[0]);
     for (const p of pts) bounds.extend(p);
     map.fitBounds(bounds, { padding: { top: 48, right: 500, bottom: 72, left: 48 }, duration: 400, maxZoom: 21 });
     // eslint-disable-next-line react-hooks/exhaustive-deps

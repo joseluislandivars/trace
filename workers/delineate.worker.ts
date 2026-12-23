@@ -59,7 +59,7 @@ self.onmessage = async (event: MessageEvent<DelineateWorkerRequest>) => {
 
     const pixelSizeX = (bbox[2] - bbox[0]) / outW;
     const pixelSizeY = (bbox[3] - bbox[1]) / outH;
-    const destTransform: Affine = [bbox[0], pixelSizeX, 0, bbox[3], 0, -pixelSizeY];
+    const destTransform: Affine = { a: pixelSizeX, b: 0, c: bbox[0], d: 0, e: -pixelSizeY, f: bbox[3] };
 
     let chmData: Float32Array | null = null;
     if (chm) {
@@ -80,7 +80,7 @@ self.onmessage = async (event: MessageEvent<DelineateWorkerRequest>) => {
             })()
           : null;
       const chmRead = await readChmOnGrid(chmRaster, destTransform, outW, outH, project);
-      chmData = chmRead.values;
+      chmData = chmRead instanceof Float32Array ? chmRead : Float32Array.from(chmRead);
     }
 
     post({
