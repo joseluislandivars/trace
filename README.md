@@ -22,11 +22,17 @@ Trace reads files in your browser. The satellite basemap requests tiles from Esr
 ## Map a trial
 
 1. Choose a north-up RGB GeoTIFF in a supported projected coordinate system in metres, such as WGS 84 UTM. Bands 1–3 must be red, green and blue. A georeferenced single-band canopy height model (CHM) in metres is optional.
-2. Choose **Plots** for separate rectangles or **Rows** for continuous parallel strips. If the trial is tilted, drag with the right mouse button to line up the alleys on screen.
+2. Choose **Plots** for separate rectangles or **Rows** for continuous parallel strips. If the trial is tilted, right-drag or choose **Rotate map** and drag sideways to line up the alleys. Hold Shift in Rotate mode for finer control. You can also right-drag while selecting an area. Rotation changes the view only. Leave **Angle override** blank for automatic detection.
 3. Click **Select area** and drag around the trial, leaving out border rows, weeds and neighbouring blocks. Leave a little bare ground around the outside plants. If the image already contains just the trial, you can skip this step.
 4. Choose the starting corner and numbering order. **Serpentine** reverses direction on alternate rows. Click **Delineate**.
 5. Check the plot count, alignment and numbering against the field plan. Select an outline to inspect or delete it. Deletion renumbers the remaining plots and reapplies field-book matches. Redraw the area and run again if the trial includes extra strips.
 6. Export GeoJSON or a shapefile ZIP for boundaries. Leave **Advanced → Output CRS** on **Auto** for Parcel and Plot. GeoJSON uses WGS 84 longitude and latitude, and shapefiles keep the mosaic’s projected coordinates. You can also choose either system explicitly. CSV exports attributes only. To align the same boundaries with later flights, use Parcel.
+
+### Measure a plot before running
+
+Choose the **ruler** below Rotate map. In **Distance**, click one end of a plot and move to the other end. Click to place the endpoint. Double-click or press Enter to finish, or right-click to finish and close the ruler. The next click starts a new measurement. Use × to clear the result. **Area** shows area and perimeter. **Point** shows decimal, degrees/minutes/seconds and UTM coordinates. A finished measurement can be saved separately as GeoJSON, KML or a shapefile ZIP.
+
+For narrow or merged plots, measure the long and short sides of one representative plot, excluding alleys. Match the ruler units to the app’s metres or feet. Under **Advanced**, enter **Plot length** and **Plot width** together. Leave both blank for automatic detection. Keep **Auto settings** on to estimate colour and height thresholds. Use the information icons for help with each option.
 
 **Try a small example.** Open [mosaic.tif](public/sample/mosaic.tif) and optionally [height.tif](public/sample/height.tif) from the extracted folder. With default settings the simulated example gives 12 plots, or 3 strips in Rows mode. The [sample field book](public/sample/fieldbook_sample.csv) labels the first six plots.
 
@@ -34,25 +40,25 @@ Trace reads files in your browser. The satellite basemap requests tiles from Esr
 
 ## How Trace finds boundaries
 
-Trace works on a sampled grid up to 1,100 pixels on the long side of the search window. It masks pixels outside the rotated selection, skips missing data and maps results back through the raster window. The preview and analysis can use different overview levels.
+Trace works on a sampled grid up to 1,100 pixels on the long side of the search window, or 2,400 with measured dimensions. It masks pixels outside the rotated selection, skips missing data and maps results back through the raster window. The preview and analysis can use different overview levels.
 
 - **Vegetation.** Trace computes normalized excess green and applies Otsu thresholding with a sensitivity multiplier. In automatic mode it also uses the Canopeo colour tests from Plot. Lower multipliers admit more pixels. Manual mode uses the excess-green test without the extra colour gate.
 - **Height.** Trace samples the CHM on the RGB grid. Automatic mode disables the height cutoff when the sampled 90th percentile is below 12 cm. Missing heights fall back to colour. Different resolutions can be used if the imagery is aligned.
 - **Layout.** Trace searches for the orientation that concentrates vegetation in perpendicular profiles, then identifies bands separated by gaps. It checks vegetation inside each candidate and compares plot cover with alley cover. Uniform sizing uses median dimensions limited by the closest spacing. Disable it for variable band widths. Edge trim moves each side inward.
+- **Measured dimensions.** Trace tests both orientations of the two sides and scores bands by local contrast and agreement with the measured size. With uniform sizing, it uses the entered dimensions, limited by the closest spacing before trimming. When at least six bands have consistent spacing, Trace can recover faint internal divisions using the repeating pattern. Each cell still needs vegetation. With uniform sizing off, the measured dimensions guide detection and the observed bands set the sizes. These rules are local design choices. They replace the automatic minimum-area filter when both sides are supplied.
 - **Sparse cover.** A message suggests waiting for another flight if estimated cover is below 3%, less than 2.5% survives the mask, or at least half of candidate rectangles have less than 12% cover. These are local screening rules. Shadows, crop colour, missing plants and height settings can also reduce the signal. The warning cannot establish crop age.
 
 Trace estimates canopy-based outlines. It cannot infer the intended treatment layout or surveyed plot dimensions. Border plants may look identical to trial plants. Closed alleys, irregular planting, narrow or curving rows, and sparse emergence can lead to merged or missing boundaries. Check the map before using exported areas or assigning treatments.
 
 ## Sample checks
 
-These are development comparisons on two flights used while tuning Trace. They do not establish accuracy on other trials. Reference polygons were used for comparison only. Each prediction was paired with at most one reference by maximizing total intersection over union (IoU), the overlap area divided by the combined area.
+This development comparison uses one flight from the tuning dataset. It does not establish accuracy on other trials. Reference polygons were used for comparison only. Each prediction was paired with at most one reference by maximizing total intersection over union (IoU), the overlap area divided by the combined area.
 
 | RGB input | Automatic result | Median IoU | Median centre separation |
 | --- | --- | ---: | ---: |
-| Alfalfa, 9 January 2024, full mosaic | 36 of 36 reference plots | 0.883 | 14 cm |
 | PHENOWEX, 13 March 2025, trial selected | 80 of 80 reference plots | 0.844 | 10 cm |
 
-All listed pairs exceeded 0.50 IoU. Three rectangles around the alfalfa trial each returned 36 plots. The full Cyprus image also contained 16 planted border strips. Trace outlined 96 strips before selecting the trial. The alfalfa data are local and are not distributed.
+All listed pairs exceeded 0.50 IoU. The full Cyprus image also contained 16 planted border strips. Trace outlined 96 strips before selecting the trial.
 
 For development use `npm ci`, `npm test`, `npm run lint` and `npm run build`. With the production server running, install Chromium with `npx playwright install chromium` and run `npm run test:sample`. Set `TRACE_URL` if the launcher chose another port.
 
@@ -85,6 +91,14 @@ Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not 
 - Landivar Scott, J. L. (2026). [Plot](https://github.com/joseluislandivars/plot/tree/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83). *GitHub*, v1.0.0, [MIT](https://github.com/joseluislandivars/plot/blob/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83/LICENSE).
 
   Trace adapts Plot’s raster reading, colour classification and interface controls. The two bundled simulated TIFFs come from Plot’s 12-plot sample, unchanged.
+
+- Landivar Scott, J. L. (2026). [Nadir](https://github.com/joseluislandivars/nadir/tree/65e84f9b418ac81b83544c1aaadc613078f9bf9f). *GitHub*, revision 65e84f9, [MIT](https://github.com/joseluislandivars/nadir/blob/65e84f9b418ac81b83544c1aaadc613078f9bf9f/LICENSE).
+
+  Trace reuses Nadir’s measurement calculations, coordinate readouts and geometry exports. The ruler and its map interactions are adapted to work alongside trial selection.
+
+- Turf Authors (2026). [Turf.js](https://github.com/Turfjs/turf/releases/tag/v7.5.1). *GitHub*, v7.5.1, MIT.
+
+  The ruler uses [length](https://turfjs.org/docs/api/length) for distance and perimeter and [area](https://turfjs.org/docs/api/area) for geodesic area. Trace computes delineated plot sizes separately in the projected mosaic grid.
 
 ## How to cite
 

@@ -431,3 +431,53 @@ main:has(.map-dock) .map-legend {
   .area-pill, .area-pill .coords-copy { font-size: 12px; }
   .area-pill, .area-coords { column-gap: 6px; }
 }
+.measure-readout {
+  pointer-events: auto;
+  -webkit-touch-callout: default;
+}
+
+.measure-readout > span {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 12px 40px rgba(0, 0, 0, 0.16);
+  color: #1d1d1f;
+  font: 500 14px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  white-space: pre;
+}
+
+.measure-readout > span > span {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+  cursor: text;
+}
+
+.measure-clear {
+  pointer-events: auto;
+  border: 0;
+  background: transparent;
+  color: #6e6e73;
+  font: 500 16px/1.1 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+  padding: 0;
+  cursor: pointer;
+}
+
+.hint-body {
+  position: fixed;
+  z-index: 100;
+  width: min(220px, calc(100vw - 16px));
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #1d1d1f;
+  color: white;
+  font-size: 12px;
+  line-height: 1.4;
+  pointer-events: none;
+}

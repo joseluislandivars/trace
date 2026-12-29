@@ -91,9 +91,9 @@ describe("delineateGrid", () => {
   });
 
   it("parses field-book CSV matching strictly on fid while keeping extra columns", () => {
-    const fb = parseFieldBook("fid,name,genotype,treatment\n1,Alfabar,ALF-01,Check\n2,Bulldog 805,BD-805,High-yield\n");
+    const fb = parseFieldBook("fid,name,genotype,treatment\n1,Line A,A-01,Check\n2,Line B,B-02,High-yield\n");
     expect(fb.rowCount).toBe(2);
-    expect(fb.byFid.get(1)?.name).toBe("Alfabar");
-    expect(fb.byFid.get(2)?.genotype).toBe("BD-805");
+    expect(fb.byFid.get(1)?.name).toBe("Line A");
+    expect(fb.byFid.get(2)?.genotype).toBe("B-02");
   });
 });

@@ -1,6 +1,9 @@
 "use client";
 
-import { Crop, Info, Layers, Minus, Plus, Trash2, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Crop, Info, Layers, Minus, Plus, RotateCw, Trash2, X } from "lucide-react";
+import { Measure } from "@/components/map/measure";
+import type { Map as FieldMap } from "maplibre-gl";
 import proj4 from "proj4";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
@@ -115,6 +118,33 @@ function FileSlot({
   );
 }
 
+function Hint({ text }: { text: string }) {
+  const [anchor, setAnchor] = useState<DOMRect | null>(null);
+  const close = () => setAnchor(null);
+  const show = (button: HTMLButtonElement) => setAnchor(button.getBoundingClientRect());
+  useEffect(() => {
+    if (!anchor) return;
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [anchor]);
+  return <span className="inline-flex align-middle" onMouseLeave={close}>
+    <button type="button" aria-label={text} aria-expanded={!!anchor} className="inline-flex items-center justify-center text-muted"
+      onMouseEnter={e => show(e.currentTarget)} onFocus={e => show(e.currentTarget)} onBlur={close}
+      onKeyDown={e => { if (e.key === "Escape") close(); }}
+      onClick={e => { e.preventDefault(); e.currentTarget.focus(); show(e.currentTarget); }}>
+      <Info size={14} />
+    </button>
+    {anchor && createPortal(<span role="tooltip" className="hint-body" style={{
+      left: Math.max(8, Math.min(innerWidth - 236, anchor.left - 100)),
+      ...(anchor.top > 150 ? {bottom: innerHeight - anchor.top + 4} : {top: anchor.bottom + 4}),
+    }}>{text}</span>, document.body)}
+  </span>;
+}
+
 export function TraceApp() {
   useDocumentLanguage();
   const t = useT();
@@ -124,6 +154,7 @@ export function TraceApp() {
   const [basemap, setBasemap] = useState<BasemapId>("satellite");
   const [mapMenuOpen, setMapMenuOpen] = useState(false);
   const [zoom, setZoom] = useState<{ dir: 1 | -1; n: number } | null>(null);
+  const [fitImageId, setFitImageId] = useState(0);
   const [fitKey, setFitKey] = useState(0);
 
   const [rgbFile, setRgbFile] = useState<File | null>(null);
@@ -133,7 +164,14 @@ export function TraceApp() {
 
   const [preview, setPreview] = useState<MapOverlayImage | null>(null);
   const [previewPct, setPreviewPct] = useState<number | null>(null);
-  const [drawMode, setDrawMode] = useState(false);
+  const [map, setMap] = useState<FieldMap | null>(null);
+  const [tool, setTool] = useState<"rotate" | "draw" | "measure" | null>(null);
+  const drawMode = tool === "draw";
+  useEffect(() => {
+    const cancel = (e: KeyboardEvent) => { if (e.key === "Escape") setTool(null); };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, []);
   const [areaCorners, setAreaCorners] = useState<Position[] | null>(null);
   const previewUrlRef = useRef<string | null>(null);
 
@@ -179,6 +217,7 @@ export function TraceApp() {
   function chooseRgb(file: File | null) {
     clearResult();
     setRgbFile(file);
+    setFitImageId(id => id + 1);
     previewWorkerRef.current?.terminate();
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
@@ -187,7 +226,7 @@ export function TraceApp() {
     setPreview(null);
     setPreviewPct(null);
     setAreaCorners(null);
-    setDrawMode(false);
+    setTool(null);
     previewWorkerRef.current = null;
     if (!file) return;
     setPreviewPct(0);
@@ -213,7 +252,7 @@ export function TraceApp() {
         previewUrlRef.current = url;
         setPreview({ url, coordinates: d.corners });
         setPreviewPct(d.percent >= 100 ? null : d.percent);
-        if (firstFrame || d.percent >= 100) {
+        if (firstFrame) {
           firstFrame = false;
           setFitKey((k) => k + 1);
         }
@@ -225,7 +264,7 @@ export function TraceApp() {
           previewUrlRef.current = url;
           setPreview({ url, coordinates: d.preview.corners });
           setPreviewPct(d.percent >= 100 ? null : d.percent);
-          if (firstFrame || d.percent >= 100) {
+          if (firstFrame) {
             firstFrame = false;
             setFitKey((k) => k + 1);
           }
@@ -321,6 +360,12 @@ export function TraceApp() {
       toast.error(t("Choose an RGB orthomosaic first."));
       return;
     }
+    if (params.mode === "plots" && (params.plotLengthM != null || params.plotWidthM != null) &&
+      (!(params.plotWidthM && params.plotLengthM) || params.plotWidthM <= 2 * params.edgeTrimM || params.plotLengthM < params.plotWidthM)) {
+      toast.error(t("Enter both sides or leave both blank. Length must be at least the width. Width must exceed twice the trim."));
+      return;
+    }
+    setTool(null);
     workerRef.current?.terminate();
     const worker = new Worker(new URL("../workers/delineate.worker.ts", import.meta.url));
     workerRef.current = worker;
@@ -342,7 +387,6 @@ export function TraceApp() {
             ...p,
             sensitivity: d.result!.suggested!.sensitivity,
             minHeightM: d.result!.suggested!.minHeightM,
-            minAreaM2: d.result!.suggested!.minAreaM2,
           }));
         }
         setRunning(false);
@@ -368,7 +412,7 @@ export function TraceApp() {
       startCorner,
       numbering,
       areaCorners,
-      maxWorkingSize: 1100,
+      maxWorkingSize: params.mode === "plots" && params.plotWidthM ? 2400 : 1100,
     });
   }
 
@@ -403,6 +447,9 @@ export function TraceApp() {
     <main className="relative h-dvh">
       <Toaster theme="light" position="top-center" />
       <MapCanvas
+        onReady={setMap}
+        rotating={tool === "rotate"}
+        measuring={tool === "measure"}
         metric={unit === "m"}
         basemap={basemap}
         image={preview}
@@ -415,7 +462,7 @@ export function TraceApp() {
         onAoiChange={(box) => {
           clearResult();
           setAreaCorners(box);
-          setDrawMode(false);
+          setTool(null);
         }}
         onSelect={setSelectedKey}
       />
@@ -442,9 +489,16 @@ export function TraceApp() {
               if (e.key === "Escape") setMapMenuOpen(false);
             }}
           >
-            <IconButton label={t("Map style")} onClick={() => setMapMenuOpen(!mapMenuOpen)}>
+            <IconButton label={t("Map style")} onClick={() => { setTool(null); setMapMenuOpen(!mapMenuOpen); }}>
               <Layers className="h-4 w-4" />
             </IconButton>
+            <button type="button" title={t("Rotate map")} aria-label={t("Rotate map")} aria-pressed={tool === "rotate"}
+              className="grid h-10 w-10 place-items-center rounded-xl hover:bg-black/5 aria-pressed:bg-blue/10 aria-pressed:text-blue"
+              onClick={() => { setMapMenuOpen(false); setTool(tool === "rotate" ? null : "rotate"); }}>
+              <RotateCw size={16} />
+            </button>
+            <Measure download={downloadBlob} key={unit + fitImageId} map={map} open={tool === "measure"} unit={unit}
+              toggle={active => { setMapMenuOpen(false); setTool(active ? "measure" : null); }} />
             {mapMenuOpen && (
               <div role="menu" className="map-style-menu absolute left-0 top-12 grid w-40 rounded-xl bg-white p-1 shadow-lg">
                 {(["satellite", "none"] as const).map((id) => (
@@ -547,7 +601,7 @@ export function TraceApp() {
               </div>
               <p className="mt-1 text-[11px] text-muted">
                 {t(
-                  params.mode === "plots"
+                  tool === "rotate" ? "Drag left or right to rotate. Then choose Select area." : params.mode === "plots"
                     ? "Right-drag to rotate the map. Select only the trial to exclude border rows."
                     : "Non-overlapping parallel crop rows separated by inter-row spacing.",
                 )}
@@ -557,7 +611,7 @@ export function TraceApp() {
                   size="sm"
                   variant="secondary"
                   disabled={!preview}
-                  onClick={() => setDrawMode((d) => !d)}
+                  onClick={() => setTool(drawMode ? null : "draw")}
                   className={drawMode ? "bg-blue text-white ring-1 ring-blue" : "border border-blue/30 bg-blue/8 font-medium text-blue hover:bg-blue/15"}
                 >
                   <Crop className="mr-1 h-3.5 w-3.5" />
@@ -566,7 +620,7 @@ export function TraceApp() {
                 {areaCorners ? (
                   <button
                     type="button"
-                    onClick={() => { clearResult(); setAreaCorners(null); setDrawMode(false); }}
+                    onClick={() => { clearResult(); setAreaCorners(null); setTool(null); }}
                     className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-muted hover:bg-black/5 hover:text-ink"
                   >
                     <X className="h-3 w-3" />
@@ -604,27 +658,42 @@ export function TraceApp() {
               <summary className="cursor-pointer">{t("Advanced")}</summary>
               <div onChange={clearResult}>
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-ink">
-                  <label className="flex items-center gap-1.5">
-                    <input
+                  <label htmlFor="autoTune" className="flex items-center gap-1.5">
+                    <input id="autoTune"
                       type="checkbox"
                       checked={params.autoTune}
                       onChange={(e) => setParams((p) => ({ ...p, autoTune: e.target.checked }))}
                     />
-                    <span>{t("Auto settings")}</span>
+                    <span>{t("Auto settings")} <Hint text={t("Estimate vegetation sensitivity and minimum height from this flight. Entered plot dimensions still apply.")} /></span>
                   </label>
-                  <label className="flex items-center gap-1.5">
-                    <input
+                  <label htmlFor="uniformSize" className="flex items-center gap-1.5">
+                    <input id="uniformSize"
                       type="checkbox"
                       checked={params.uniformSize}
                       onChange={(e) => setParams((p) => ({ ...p, uniformSize: e.target.checked }))}
                     />
-                    <span>{t("Uniform plot size")}</span>
+                    <span>{t("Uniform plot size")} <Hint text={t("Use one size for all plots. With dimensions, use the entered sides, limited by the nearest plot spacing.")} /></span>
                   </label>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2">
-                  <label className="field">
-                    <span>{t("Vegetation sensitivity")}</span>
-                    <input
+                  {params.mode === "plots" && (["plotLengthM", "plotWidthM"] as const).map(name => {
+                    const side = name === "plotLengthM" ? t("Plot length") : t("Plot width");
+                    const value = params[name];
+                    return <label htmlFor={name} className="field" key={name}>
+                      <span>{side} ({unit}) <Hint text={t(name === "plotLengthM"
+                        ? "Measure the long side of one plot without the alley. Leave both sides blank for automatic detection."
+                        : "Measure the short side without the alley. Trace checks both orientations and looks for gaps at this scale.")} /></span>
+                      <input id={name} type="number" aria-label={side} step="any" min="0" placeholder={t("Auto")}
+                        value={value == null ? "" : inputText(value, factor(unit))}
+                        onChange={e => {
+                          const metres = e.target.value === "" ? null : Number(e.target.value) / factor(unit);
+                          setParams(p => ({ ...p, [name]: metres }));
+                        }} />
+                    </label>;
+                  })}
+                  <label htmlFor="sensitivity" className="field">
+                    <span>{t("Vegetation sensitivity")} <Hint text={t("Lower values include more green pixels. Higher values exclude weak green signals. Range 0.4 to 2.")} /></span>
+                    <input id="sensitivity"
                       type="number"
                       step="any"
                       min="0.4"
@@ -633,9 +702,9 @@ export function TraceApp() {
                       onChange={(e) => setParams((p) => ({ ...p, autoTune: false, sensitivity: Number(e.target.value) }))}
                     />
                   </label>
-                  <label className="field">
-                    <span>{t("Min height")} ({unit})</span>
-                    <input
+                  <label htmlFor="minHeightM" className="field">
+                    <span>{t("Min height")} ({unit}) <Hint text={t("Ignore plants below this height when a canopy height model is available. Zero disables the cutoff.")} /></span>
+                    <input id="minHeightM"
                       type="number"
                       step="any"
                       min="0"
@@ -643,9 +712,9 @@ export function TraceApp() {
                       onChange={(e) => setParams((p) => ({ ...p, autoTune: false, minHeightM: Math.max(0, Number(e.target.value) || 0) / factor(unit) }))}
                     />
                   </label>
-                  <label className="field">
-                    <span>{t("Edge trim")} ({unit})</span>
-                    <input
+                  <label htmlFor="edgeTrimM" className="field">
+                    <span>{t("Edge trim")} ({unit}) <Hint text={t("Move every boundary inward by this distance on each side. Zero keeps the full outline.")} /></span>
+                    <input id="edgeTrimM"
                       type="number"
                       step="any"
                       min="0"
@@ -653,19 +722,9 @@ export function TraceApp() {
                       onChange={(e) => setParams((p) => ({ ...p, edgeTrimM: Math.max(0, Number(e.target.value) || 0) / factor(unit) }))}
                     />
                   </label>
-                  <label className="field">
-                    <span>{t("Min area")} ({unit}²)</span>
-                    <input
-                      type="number"
-                      step="any"
-                      min="0"
-                      value={inputText(params.minAreaM2, factor(unit, true))}
-                      onChange={(e) => setParams((p) => ({ ...p, autoTune: false, minAreaM2: Math.max(0, Number(e.target.value) || 0) / factor(unit, true) }))}
-                    />
-                  </label>
-                  <label className="field">
-                    <span>{t("Angle override (deg)")}</span>
-                    <input
+                  <label htmlFor="angleOverrideDeg" className="field">
+                    <span>{t("Angle override (deg)")} <Hint text={t("Clockwise angle from horizontal in the original image. Leave blank to detect it. Rotating the map only changes the view.")} /></span>
+                    <input id="angleOverrideDeg"
                       type="number"
                       step="0.5"
                       placeholder={t("Auto")}
@@ -678,9 +737,9 @@ export function TraceApp() {
                       }
                     />
                   </label>
-                  <label className="field">
-                    <span>{t("Output CRS")}</span>
-                    <select value={exportCrs} onChange={(e) => { e.stopPropagation(); setExportCrs(e.target.value as ExportCrs); }}>
+                  <label htmlFor="exportCrs" className="field">
+                    <span>{t("Output CRS")} <Hint text={t("Auto saves GeoJSON in longitude and latitude and shapefiles in the original mosaic coordinates.")} /></span>
+                    <select id="exportCrs" value={exportCrs} onChange={(e) => { e.stopPropagation(); setExportCrs(e.target.value as ExportCrs); }}>
                       <option value="auto">{t("Auto")}</option>
                       <option value="epsg4326">{t("EPSG:4326 (Lat/Lon)")}</option>
                       <option value="utm">{t("Mosaic CRS")}</option>
@@ -701,6 +760,8 @@ export function TraceApp() {
               <p role="status" className="px-4 pb-3 text-sm text-amber-900">
                 {t(result.warning === "sparse"
                   ? "Green cover is sparse. If plants are still small, wait for the next flight before tracing boundaries."
+                  : result.mode === "plots" && !params.plotWidthM
+                  ? "Check the plot count. Select only the trial. If plots merge, measure one and enter its length and width under Advanced."
                   : "Check the spacing and plot count. Select just the trial and try again if boundaries are missing or merged.")}
               </p>
             )}

@@ -22,6 +22,9 @@ export type DelineateParams = {
   edgeTrimM: number;
   /** Minimum feature area in square metres. */
   minAreaM2: number;
+  /** Optional nominal sides in metres, excluding alleys. */
+  plotLengthM: number | null;
+  plotWidthM: number | null;
   /** Optional manual orientation override in degrees (−45..45). null = auto. */
   angleOverrideDeg: number | null;
 };
@@ -35,6 +38,8 @@ export const DEFAULT_PARAMS: DelineateParams = {
   minGapPx: 0,
   edgeTrimM: 0,
   minAreaM2: 0.5,
+  plotLengthM: null,
+  plotWidthM: null,
   angleOverrideDeg: null,
 };
 
@@ -148,7 +153,7 @@ export function otsuThreshold(values: Float32Array, valid: Uint8Array, bins = 12
 /**
  * Inspect the uploaded mosaic/AOI (and optional CHM) to automatically suggest
  * sensitivity, minimum height, and minimum area — tuned for both small seedlings
- * (like January alfalfa) and tall closed canopies.
+ * and tall closed canopies.
  */
 export function suggestParams(grid: WorkingGrid): SuggestedStats {
   const n = grid.width * grid.height;
@@ -363,10 +368,105 @@ function bands(profile: Float32Array, fraction: number, size: number, gap: numbe
 
 // Limit uniform sizes to the tightest spacing. Shared axes keep neighbouring
 // polygons disjoint even with asymmetric canopy or unequal alley widths.
-function dimensions(runs: Segment[], uniform: boolean) {
-  let common = median(runs.map(span));
+function dimensions(runs: Segment[], uniform: boolean, target?: number) {
+  let common = target ?? median(runs.map(span));
   for (let i = 1; i < runs.length; i++) common = Math.min(common, midpoint(runs[i]) - midpoint(runs[i - 1]) - 0.5);
   return runs.map(s => ({ ...s, mid: midpoint(s), size: uniform ? common : span(s) }));
+}
+
+// Evaluate several canopy cutoffs at the measured scale. A shallow valley
+// between plots can disappear when the gap tolerance scales with the entire
+// field. Only keep bands supported by the image, never subdivide a solid block.
+function measuredBands(profile: Float32Array, target: number) {
+  let best: Segment[] = [], score = 0;
+  if (target < 2 || target > profile.length * 1.5) return { runs: best, score };
+  const smoothed = smooth1D(profile, Math.floor(target * 0.05));
+  const peak = smoothed.reduce((a, b) => Math.max(a, b), 0);
+  const contrast = smoothed.map((value, i) => {
+    const r = Math.round(target * 0.97);
+    let low = Infinity, high = 0;
+    for (let j = Math.max(0, i - r); j <= Math.min(i + r, profile.length - 1); j++) {
+      low = Math.min(low, smoothed[j]);
+      high = Math.max(high, smoothed[j]);
+    }
+    return value >= Math.max(2, 0.15 * peak) && high - low > peak * 0.055 ? (value - low) / (high - low) : 0;
+  });
+  for (const level of [0.45, 0.3, 0.55, 0.2, 0.65, 0.75, 0.85]) {
+    const candidates = findSegments(contrast, level,
+      Math.max(2, Math.round(0.35 * target)), Math.max(1, Math.round(target * 0.09)));
+    const runs: Segment[] = [];
+    for (const band of candidates) {
+      if (span(band) > target * 1.55) continue;
+      // A broad plateau can have two high-contrast edges but no alley.
+      const middle = smoothed[Math.floor(midpoint(band))];
+      const reach = Math.ceil(0.85 * target);
+      const left = smoothed.subarray(Math.max(0, band.start - reach), band.start);
+      const right = smoothed.subarray(band.end + 1, band.end + 1 + reach);
+      const dips = (values: Float32Array) => !values.length || values.some(v => v < middle - peak * 0.04);
+      if (!dips(left) || !dips(right)) continue;
+      const prev = runs.at(-1);
+      if (prev && midpoint(band) - midpoint(prev) < target * 0.8) {
+        if (Math.abs(span(band) - target) < Math.abs(span(prev) - target)) runs[runs.length - 1] = band;
+      } else runs.push(band);
+    }
+    const support = runs.reduce((sum, s) => sum + Math.min(span(s) / target, target / span(s)), 0);
+    if (support > score) { score = support; best = runs; }
+  }
+  return { runs: best, score };
+}
+
+// Estimate spacing from the observed centres, tolerating missing bands.
+// Require broad agreement before filling internal gaps. Each proposed cell
+// must still pass the vegetation check below. Never extend past the trial.
+function regularBands(profile: Float32Array, runs: Segment[], target: number) {
+  if (runs.length < 6) return runs;
+  const centers = runs.map(midpoint);
+  const spacing = median(centers.slice(1).map((x, i) => x - centers[i]));
+  if (spacing < 0.92 * target || spacing > 2.4 * target) return runs;
+  let step = spacing, offset = 0, best = 0;
+  // Scan a narrow interval around the median pitch. Coherent bands
+  // have nearly the same phase, even when several gaps are wider.
+  for (let i = -60; i <= 60; i++) {
+    const pitch = spacing * (1 + i * 0.0025);
+    const frequency = 2 * Math.PI / pitch;
+    let x = 0, y = 0;
+    for (const center of centers) {
+      x += Math.cos(center * frequency);
+      y += Math.sin(center * frequency);
+    }
+    const agreement = Math.hypot(x, y) / centers.length;
+    if (agreement > best) {
+      best = agreement;
+      step = pitch;
+      offset = Math.atan2(y, x) / frequency;
+    }
+  }
+  if (best < 0.76 || step < 0.92 * target) return runs;
+  const half = Math.min(median(runs.map(span)), step - 1) / 2;
+  const peak = profile.reduce((a, b) => Math.max(a, b), 0);
+  const supported = centers.filter((x, i) => x - centers[i - 1] <= 2.2 * step || centers[i + 1] - x <= 2.2 * step);
+  if (supported.length < 0.75 * runs.length) return runs;
+  const first = Math.round((supported[0] - offset) / step);
+  const last = Math.round((supported.at(-1)! - offset) / step);
+  const regular: Segment[] = [];
+  for (let k = first; k <= last; k++) {
+    const center = offset + k * step;
+    const start = Math.round(center - half), end = Math.round(center + half) - 1;
+    if (start < 0 || end >= profile.length) continue;
+    let sum = 0;
+    for (let j = start; j <= end; j++) sum += profile[j];
+    if (sum >= peak * 0.28 * (end - start + 1)) regular.push({ start, end });
+  }
+  return regular.length >= 0.85 * runs.length ? regular : runs;
+}
+
+function measuredLayout(x: Float32Array, y: Float32Array, length: number, width: number, dx: number, dy: number) {
+  function tryAxes(across: number, down: number) {
+    const cols = measuredBands(x, across / dx), rows = measuredBands(y, down / dy);
+    return { cols: cols.runs, rows: rows.runs, score: cols.score * rows.score, x: across / dx, y: down / dy };
+  }
+  const horizontal = tryAxes(length, width), vertical = tryAxes(width, length);
+  return horizontal.score >= vertical.score ? horizontal : vertical;
 }
 
 /**
@@ -437,20 +537,31 @@ export function delineateGrid(
   const size = Math.min(w, h);
   const gap = params.minGapPx || Math.max(2, Math.round(size * 0.004));
   const dense = suggested.canopyPct > 20;
-  const rowBands = bands(yProfile, dense ? 0.4 : 0.145, size, gap, params.uniformSize);
+  const { plotLengthM, plotWidthM } = params;
+  const guided = params.mode === "plots" && plotLengthM != null && plotWidthM != null;
+  const autoRows = guided ? [{ start: 0, end: rh - 1 }] :
+    bands(yProfile, dense ? 0.4 : 0.145, size, gap, params.uniformSize);
   const xProfile = new Float32Array(rw);
-  for (const band of rowBands) {
+  for (const band of autoRows) {
     for (let y = band.start; y <= band.end; y++) {
       for (let x = 0; x < rw; x++) xProfile[x] += rotMask[y * rw + x];
     }
   }
-  const colBands = bands(xProfile, dense ? 0.51 : 0.26, size, gap, params.uniformSize);
+  const dxM = Math.hypot(grid.pixelSizeX * cos, grid.pixelSizeY * sin);
+  const dyM = Math.hypot(grid.pixelSizeX * sin, grid.pixelSizeY * cos);
+  const layout = guided ? measuredLayout(xProfile, yProfile, plotLengthM, plotWidthM, dxM, dyM) : null;
+  if (layout && params.uniformSize) {
+    layout.rows = regularBands(yProfile, layout.rows, layout.y);
+    layout.cols = regularBands(xProfile, layout.cols, layout.x);
+  }
+  const rowBands = layout?.rows ?? autoRows;
+  const colBands = layout?.cols ?? bands(xProfile, dense ? 0.51 : 0.26, size, gap, params.uniformSize);
   const avgPxM = (Math.abs(grid.pixelSizeX) + Math.abs(grid.pixelSizeY)) / 2;
   const trim = Math.max(0, params.edgeTrimM / avgPxM);
   const rawRects: Array<{ x0: number; y0: number; x1: number; y1: number; bandIdx: number }> = [];
   let missing = 0, weak = 0;
-  const heights = dimensions(rowBands, params.uniformSize);
-  const widths = dimensions(colBands, params.uniformSize);
+  const heights = dimensions(rowBands, params.uniformSize, layout?.y);
+  const widths = dimensions(colBands, params.uniformSize, layout?.x);
   rowBands.forEach((band, bandIdx) => {
     const row = heights[bandIdx];
     let columns = widths;
@@ -478,7 +589,11 @@ export function delineateGrid(
         }
       }
       const alleyWidth = last - first + 1 - plantWidth;
-      if (alleys / alleyWidth >= 0.85 * plants / plantWidth) return;
+      // At the measured spacing, even shallow dips can mark a real alley.
+      if (alleys / alleyWidth >= (layout ? 1 : 0.85) * plants / plantWidth) {
+        if (layout) missing += columns.length;
+        return;
+      }
     }
     for (const col of columns) {
       let count = 0;
@@ -511,7 +626,7 @@ export function delineateGrid(
     const wNative = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
     const hNative = Math.hypot(p4[0] - p1[0], p4[1] - p1[1]);
     const areaM2 = Math.abs((r.x1 - r.x0) * (r.y1 - r.y0) * grid.pixelSizeX * grid.pixelSizeY);
-    if (areaM2 < params.minAreaM2) return;
+    if (!layout && areaM2 < params.minAreaM2) return;
     const centerX = (p1[0] + p2[0] + p3[0] + p4[0]) / 4;
     const centerY = (p1[1] + p2[1] + p3[1] + p4[1]) / 4;
     unsorted.push({
@@ -532,7 +647,9 @@ export function delineateGrid(
   const greenFraction = mask.reduce((a, b) => a + b, 0) / Math.max(1, grid.valid.reduce((a, b) => a + b, 0));
   const sparse = suggested.canopyPct < 3 || greenFraction < 0.025 ||
     (weak > 0 && weak * 2 >= rawRects.length);
-  const uncertain = weak > 0 || missing > 0 || boxes.length < 2 || (params.mode === "plots" && colBands.length < 2);
+  const clipped = layout && params.uniformSize &&
+    (heights.some(h => h.size < layout.y * 0.95) || widths.some(w => w.size < layout.x * 0.95));
+  const uncertain = clipped || weak > 0 || missing > 0 || boxes.length < 2 || (params.mode === "plots" && (colBands.length < 2 || rowBands.length < 2));
   return {
     warning: sparse ? "sparse" : uncertain ? "uncertain" : null,
     angleDeg,

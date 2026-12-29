@@ -33,6 +33,9 @@ export type MapFeatureCollection = {
 };
 
 type Props = {
+  onReady: (map: Map) => void;
+  rotating: boolean;
+  measuring: boolean;
   metric: boolean;
   basemap: BasemapId;
   image: MapOverlayImage | null;
@@ -76,7 +79,7 @@ function polygonCenter(ring: Position[]): Position {
 }
 
 export function MapCanvas({
-  metric,
+  onReady, rotating, measuring, metric,
   basemap,
   image,
   features,
@@ -131,7 +134,7 @@ export function MapCanvas({
           type: "raster",
           source: "trace-mosaic",
           paint: { "raster-opacity": 1, "raster-fade-duration": 0 },
-        });
+        }, map.getLayer("measure-fill") ? "measure-fill" : undefined);
       }
     } catch {
       // Style may still be initializing; load/style.load will retry.
@@ -191,13 +194,14 @@ export function MapCanvas({
     map.addControl(scale, "bottom-left");
     scaleRef.current = scale;
     mapRef.current = map;
+    onReady(map);
 
-    const onReady = () => {
+    const sync = () => {
       syncMosaic(map);
       reproject();
     };
-    map.on("load", onReady);
-    map.on("style.load", onReady);
+    map.on("load", sync);
+    map.on("style.load", sync);
     map.on("move", reproject);
     map.on("zoom", reproject);
     map.on("resize", reproject);
@@ -259,7 +263,17 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
 
+  const rotation = useRef<{ x: number; bearing: number; id: number } | null>(null);
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const map = mapRef.current;
+    if (!map || !e.isPrimary) return;
+    if (rotating || e.button === 2 || e.ctrlKey) {
+      e.preventDefault();
+      map.stop();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rotation.current = { x: e.clientX, bearing: map.getBearing(), id: e.pointerId };
+      return;
+    }
     if (!drawMode || e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -271,7 +285,12 @@ export function MapCanvas({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!drawMode || !dragStartPx.current) return;
+    const turn = rotation.current;
+    if (turn && turn.id === e.pointerId) {
+      mapRef.current?.setBearing(turn.bearing + (e.clientX - turn.x) * (e.shiftKey ? 0.03 : 0.2));
+      return;
+    }
+    if (!e.isPrimary || !drawMode || !dragStartPx.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -285,7 +304,8 @@ export function MapCanvas({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!drawMode || !dragStartPx.current) return;
+    if (rotation.current?.id === e.pointerId) { rotation.current = null; return; }
+    if (!e.isPrimary || !drawMode || !dragStartPx.current) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
@@ -324,7 +344,7 @@ export function MapCanvas({
             fill={p.selected ? "rgba(0, 113, 227, 0.28)" : "rgba(250, 204, 21, 0.16)"}
             stroke={p.selected ? "#0071e3" : "#facc15"}
             strokeWidth={p.selected ? 2.5 : 2}
-            className="pointer-events-auto cursor-pointer"
+            className={measuring ? "pointer-events-none" : "pointer-events-auto cursor-pointer"}
             role="button"
             aria-label={p.room > p.label.length * 6 + 10 || p.selected ? p.label : p.label.split(" · ")[0]}
             tabIndex={0}
@@ -360,13 +380,14 @@ export function MapCanvas({
       ) : null}
 
       {/* Screen-space drag layer when Select area is active */}
-      {drawMode ? (
+      {drawMode || rotating ? (
         <div
-          className="absolute inset-0 z-20 cursor-crosshair select-none touch-none"
+          className={"absolute inset-0 z-20 select-none touch-none " + (rotating ? "cursor-ew-resize" : "cursor-crosshair")}
+          onContextMenu={e => e.preventDefault()}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={() => { dragStartPx.current = null; setDragRect(null); }}
+          onPointerCancel={() => { rotation.current = null; dragStartPx.current = null; setDragRect(null); }}
         >
           {dragRect ? (
             <div

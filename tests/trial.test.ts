@@ -89,3 +89,33 @@ describe("field book and exports", () => {
     expect((await zip.file("trace_boundaries.shx")!.async("uint8array")).length).toBe(100 + 8 * boxes.length);
   });
 });
+
+describe("measured plot dimensions", () => {
+  const settings = { ...DEFAULT_PARAMS, plotLengthM: 1.5, plotWidthM: 0.25 };
+  // Only a one-pixel gap between short sides. The automatic minimum
+  // area would also reject these plots.
+  const narrow = (x: number, y: number) =>
+    Math.abs(x) <= 180 && Math.abs(y) <= 92 &&
+    Math.abs(x - Math.round(x / 40) * 40) < 15 &&
+    Math.abs(y - Math.round(y / 6) * 6) < 3;
+  it.each([false, true])("separates thin plots in either orientation (vertical %s)", vertical => {
+    const grid = field((x, y) => vertical ? narrow(y, x) : narrow(x, y));
+    const { boxes } = delineateGrid(grid, settings, crs);
+    expect(boxes).toHaveLength(9 * 31);
+    expect(boxes[0].widthM).toBeCloseTo(0.25);
+    expect(boxes[0].lengthM).toBeCloseTo(1.5);
+    expect(boxes[0].areaM2).toBeCloseTo(0.375);
+  });
+  it("keeps empty and uninterrupted ground free of invented divisions", () => {
+    for (const plant of [() => false, (x: number, y: number) => Math.abs(x) < 150 && Math.abs(y) < 120]) {
+      expect(delineateGrid(field(plant), settings, crs).boxes).toHaveLength(0);
+    }
+  });
+  it("respects trim on a rotated trial and omits an empty plot", () => {
+    const grid = field((x, y) => planted(x, y) && (Math.abs(x) > 22 || Math.abs(y) > 36), -12.7);
+    const result = delineateGrid(grid, { ...settings, plotLengthM: 3.4, plotWidthM: 2, edgeTrimM: 0.1 }, crs);
+    expect(result.boxes).toHaveLength(14);
+    expect(result.boxes[0].areaM2).toBeCloseTo(1.8 * 3.2);
+    expect(result.warning).toBe("uncertain");
+  });
+});
