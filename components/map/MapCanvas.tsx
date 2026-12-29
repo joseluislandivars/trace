@@ -180,8 +180,8 @@ export function MapCanvas({
     const map = new Map({
       container: el,
       style: BASEMAPS[basemap],
-      center: [-97.5611, 27.7786],
-      zoom: 2,
+      center: [0, 20],
+      zoom: 1.6,
       bearingSnap: 0,
       pitchWithRotate: false,
       maxPitch: 0,
