@@ -119,3 +119,29 @@ describe("measured plot dimensions", () => {
     expect(result.warning).toBe("uncertain");
   });
 });
+
+describe("segmented crop rows", () => {
+  // Three long blocks, 30 closely spaced rows, one missing segment
+  // and a short break in one planted strip that is not a shared alley.
+  const strips = (x: number, y: number) => Math.abs(y + 5) < 150 &&
+    Math.abs(y - Math.round(y / 10) * 10) <= 3 &&
+    Math.abs(x) <= 170 && Math.abs(x - Math.round(x / 120) * 120) < 52 &&
+    !(Math.abs(y) <= 3 && Math.abs(x) < 60) &&
+    !(Math.abs(y - 20) <= 3 && Math.abs(x - 120) < 10);
+  const rows = { ...DEFAULT_PARAMS, mode: "rows" as const };
+  it.each([0, -0.8, 90])("splits shared alleys at %s degrees without bridging missing segments", angle => {
+    const result = delineateGrid(field(strips, angle), rows, crs);
+    expect(result.boxes).toHaveLength(89);
+    expect(result.warning).toBe("uncertain");
+    expect(result.boxes.every(b => b.lengthM > 4.5 && b.lengthM < 5.5)).toBe(true);
+    if (angle === 90) {
+      expect(result.boxes[0].centerNative[1]).toBeGreaterThan(result.boxes[1].centerNative[1]);
+      expect(result.boxes[0].centerNative[0]).toBeLessThan(result.boxes[3].centerNative[0]);
+    }
+  });
+  it("applies measured row segment length and width", () => {
+    const result = delineateGrid(field(strips, -0.8), { ...rows, plotLengthM: 5, plotWidthM: 0.35 }, crs);
+    expect(result.boxes).toHaveLength(89);
+    expect(result.boxes[0].areaM2).toBeCloseTo(1.75);
+  });
+});

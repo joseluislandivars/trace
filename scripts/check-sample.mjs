@@ -92,7 +92,12 @@ try {
   assert.equal(features.length, 12);
   assert.equal(features[0].properties.name, "Line A");
   assert.ok(features[4].geometry.coordinates[0][0][0] > features[5].geometry.coordinates[0][0][0]);
-  await page.locator("polygon[role=button]").first().click();
+  const first = page.locator("polygon[role=button]").first();
+  await first.click({modifiers:["Shift"]});
+  await page.getByText(/4 selected/).waitFor();
+  await page.locator("polygon[aria-pressed=true]").nth(3).waitFor();
+  assert.equal(await page.locator("polygon[aria-pressed=true]").count(), 4);
+  await first.click();
   await button("Delete selected").click();
   await count(11);
   await button("Rows").click();

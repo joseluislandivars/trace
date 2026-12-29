@@ -185,12 +185,12 @@ export function TraceApp() {
   const [progress, setProgress] = useState<{ pct: number; template: string } | null>(null);
   const [result, setResult] = useState<DelineationResult | null>(null);
   const [boxes, setBoxes] = useState<DelineatedBox[]>([]);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
 
   const outputRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (result) outputRef.current?.scrollIntoView({ block: "nearest" });
-  }, [result, selectedKey]);
+  }, [result, selectedKeys]);
 
   const workerRef = useRef<Worker | null>(null);
   const previewWorkerRef = useRef<Worker | null>(null);
@@ -206,7 +206,7 @@ export function TraceApp() {
   function clearResult() {
     setResult(null);
     setBoxes([]);
-    setSelectedKey(null);
+    setSelectedKeys(new Set());
   }
 
   function chooseChm(file: File | null) {
@@ -319,7 +319,7 @@ export function TraceApp() {
             fid: b.fid,
             row: b.row,
             col: b.col,
-            selected: b.key === selectedKey ? 1 : 0,
+            selected: selectedKeys.has(b.key) ? 1 : 0,
             label,
           },
           geometry: {
@@ -329,10 +329,15 @@ export function TraceApp() {
         };
       }),
     };
-  }, [result, orderedBoxes, selectedKey]);
+  }, [result, orderedBoxes, selectedKeys]);
 
   const areaSummary = useMemo(() => summarizeAreas(mapFeatures.features), [mapFeatures]);
-  const selectedBox = useMemo(() => orderedBoxes.find((b) => b.key === selectedKey) ?? null, [orderedBoxes, selectedKey]);
+  const selectedBox = orderedBoxes.find(b => selectedKeys.has(b.key));
+
+  function selectBox(key: string, wholeRow: boolean) {
+    const row = orderedBoxes.find(b => b.key === key)?.row;
+    setSelectedKeys(new Set(wholeRow ? orderedBoxes.filter(b => b.row === row).map(b => b.key) : [key]));
+  }
 
   const csvRef = useRef<File | null>(null);
   async function handleCsvUpload(file: File | null) {
@@ -360,7 +365,7 @@ export function TraceApp() {
       toast.error(t("Choose an RGB orthomosaic first."));
       return;
     }
-    if (params.mode === "plots" && (params.plotLengthM != null || params.plotWidthM != null) &&
+    if ((params.plotLengthM != null || params.plotWidthM != null) &&
       (!(params.plotWidthM && params.plotLengthM) || params.plotWidthM <= 2 * params.edgeTrimM || params.plotLengthM < params.plotWidthM)) {
       toast.error(t("Enter both sides or leave both blank. Length must be at least the width. Width must exceed twice the trim."));
       return;
@@ -372,7 +377,7 @@ export function TraceApp() {
     clearResult();
     setRunning(true);
     setProgress({ pct: 4, template: "Opening the mosaic" });
-    setSelectedKey(null);
+    setSelectedKeys(new Set());
 
     worker.onmessage = (event: MessageEvent<{ type: string; pct?: number; template?: string; result?: DelineationResult; message?: string }>) => {
       if (workerRef.current !== worker) return;
@@ -412,7 +417,7 @@ export function TraceApp() {
       startCorner,
       numbering,
       areaCorners,
-      maxWorkingSize: params.mode === "plots" && params.plotWidthM ? 2400 : 1100,
+      maxWorkingSize: params.mode === "rows" || params.plotWidthM ? 2400 : 1100,
     });
   }
 
@@ -424,9 +429,8 @@ export function TraceApp() {
   }
 
   function deleteSelected() {
-    if (!selectedKey) return;
-    setBoxes((prev) => prev.filter((b) => b.key !== selectedKey));
-    setSelectedKey(null);
+    setBoxes((prev) => prev.filter((b) => !selectedKeys.has(b.key)));
+    setSelectedKeys(new Set());
   }
 
   async function handleExport(kind: "geojson" | "shp" | "csv") {
@@ -464,7 +468,7 @@ export function TraceApp() {
           setAreaCorners(box);
           setTool(null);
         }}
-        onSelect={setSelectedKey}
+        onSelect={selectBox}
       />
 
       <div className="map-chrome">
@@ -603,7 +607,7 @@ export function TraceApp() {
                 {t(
                   tool === "rotate" ? "Drag left or right to rotate. Then choose Select area." : params.mode === "plots"
                     ? "Right-drag to rotate the map. Select only the trial to exclude border rows."
-                    : "Non-overlapping parallel crop rows separated by inter-row spacing.",
+                    : "Select just the trial. Shared alleys split rows into segments. Shift-click to select a whole row.",
                 )}
               </p>
               <div className="mt-2 flex items-center gap-1.5">
@@ -676,7 +680,7 @@ export function TraceApp() {
                   </label>
                 </div>
                 <div className="mt-2 grid grid-cols-2 gap-2">
-                  {params.mode === "plots" && (["plotLengthM", "plotWidthM"] as const).map(name => {
+                  {(["plotLengthM", "plotWidthM"] as const).map(name => {
                     const side = name === "plotLengthM" ? t("Plot length") : t("Plot width");
                     const value = params[name];
                     return <label htmlFor={name} className="field" key={name}>
@@ -760,7 +764,7 @@ export function TraceApp() {
               <p role="status" className="px-4 pb-3 text-sm text-amber-900">
                 {t(result.warning === "sparse"
                   ? "Green cover is sparse. If plants are still small, wait for the next flight before tracing boundaries."
-                  : result.mode === "plots" && !params.plotWidthM
+                  : !params.plotWidthM
                   ? "Check the plot count. Select only the trial. If plots merge, measure one and enter its length and width under Advanced."
                   : "Check the spacing and plot count. Select just the trial and try again if boundaries are missing or merged.")}
               </p>
@@ -802,11 +806,13 @@ export function TraceApp() {
 
                 {selectedBox ? (
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-1 rounded-xl bg-black/[0.04] px-3 py-2 text-xs">
-                    <span>
+                    {selectedKeys.size > 1 ? (
+                      <span>{t("Row")} {selectedBox.row} · {fillText("{n} selected", { n: selectedKeys.size })}</span>
+                    ) : <span>
                       <strong>FID {selectedBox.fid}</strong> · {t("Row")} {selectedBox.row}, {t("Col")} {selectedBox.col} ·{" "}
                       {displayValue(selectedBox.areaM2, unit, true)?.toFixed(2)} {unit}²
                       {selectedBox.extra.name ? ` · ${selectedBox.extra.name}` : ""}
-                    </span>
+                    </span>}
                     <button
                       type="button"
                       onClick={deleteSelected}

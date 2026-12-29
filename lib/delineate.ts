@@ -469,6 +469,26 @@ function measuredLayout(x: Float32Array, y: Float32Array, length: number, width:
   return horizontal.score >= vertical.score ? horizontal : vertical;
 }
 
+// Thin parallel rows may be narrower than the field-wide minimum band
+// width. Estimate their pitch from repeated peaks without bridging alleys.
+function repeatedRows(profile: Float32Array, uniform: boolean) {
+  const signal = smooth1D(profile, 1);
+  const peak = signal.reduce((a, b) => Math.max(a, b), 0);
+  if (peak < 4) return null;
+  for (const level of [0.26, 0.38, 0.5, 0.62]) {
+    const runs = findSegments(signal, level * peak, 2, 1);
+    if (runs.length < 8) continue;
+    const gaps = runs.slice(1).map((s, i) => midpoint(s) - midpoint(runs[i]));
+    const pitch = median(gaps);
+    const thickness = median(runs.map(span));
+    if (pitch < 4 || thickness > pitch * 0.88 || gaps.filter(g => Math.abs(g - pitch) <= pitch * 0.2).length < gaps.length * 0.72) continue;
+    const similar = runs.filter(s => span(s) >= 0.4 * thickness && span(s) <= 1.6 * thickness);
+    if (similar.length < 0.75 * runs.length) continue;
+    return uniform ? regularBands(profile, similar, pitch * 0.7) : similar;
+  }
+  return null;
+}
+
 /**
  * Core delineation algorithm on a pre-prepared WorkingGrid.
  * Uses joint row-band and global column-band projection with uniform plot sizing
@@ -538,9 +558,10 @@ export function delineateGrid(
   const gap = params.minGapPx || Math.max(2, Math.round(size * 0.004));
   const dense = suggested.canopyPct > 20;
   const { plotLengthM, plotWidthM } = params;
-  const guided = params.mode === "plots" && plotLengthM != null && plotWidthM != null;
+  const guided = plotLengthM != null && plotWidthM != null;
+  const repeated = params.mode === "rows" && !guided ? repeatedRows(yProfile, params.uniformSize) : null;
   const autoRows = guided ? [{ start: 0, end: rh - 1 }] :
-    bands(yProfile, dense ? 0.4 : 0.145, size, gap, params.uniformSize);
+    repeated ?? bands(yProfile, dense ? 0.4 : 0.145, size, gap, params.uniformSize);
   const xProfile = new Float32Array(rw);
   for (const band of autoRows) {
     for (let y = band.start; y <= band.end; y++) {
@@ -555,17 +576,21 @@ export function delineateGrid(
     layout.cols = regularBands(xProfile, layout.cols, layout.x);
   }
   const rowBands = layout?.rows ?? autoRows;
-  const colBands = layout?.cols ?? bands(xProfile, dense ? 0.51 : 0.26, size, gap, params.uniformSize);
+  const colBands = layout?.cols ?? bands(xProfile, repeated ? 0.35 : dense ? 0.51 : 0.26, size, gap, params.uniformSize);
   const avgPxM = (Math.abs(grid.pixelSizeX) + Math.abs(grid.pixelSizeY)) / 2;
   const trim = Math.max(0, params.edgeTrimM / avgPxM);
   const rawRects: Array<{ x0: number; y0: number; x1: number; y1: number; bandIdx: number }> = [];
   let missing = 0, weak = 0;
   const heights = dimensions(rowBands, params.uniformSize, layout?.y);
   const widths = dimensions(colBands, params.uniformSize, layout?.x);
+  // Split rows only at shared cross-alleys between elongated blocks.
+  // Isolated holes in a single row should not make extra segments.
+  const splitRows = !!layout || (colBands.length >= 2 &&
+    median(colBands.map(span)) >= 4 * median(rowBands.map(span)));
   rowBands.forEach((band, bandIdx) => {
     const row = heights[bandIdx];
     let columns = widths;
-    if (params.mode === "rows") {
+    if (params.mode === "rows" && !splitRows) {
       const line = new Float32Array(rw);
       for (let y = band.start; y <= band.end; y++) {
         for (let x = 0; x < rw; x++) line[x] += rotMask[y * rw + x];
@@ -576,7 +601,7 @@ export function delineateGrid(
     }
     // A strip of weeds may cast a strong projection but lacks the same
     // alleys as the rest of the trial. Compare cover per pixel in this band.
-    if (params.mode === "plots" && params.uniformSize && columns.length >= 3) {
+    if (params.uniformSize && columns.length >= 3) {
       let plants = 0, alleys = 0, plantWidth = 0;
       const first = columns[0].start, last = columns[columns.length - 1].end;
       for (const col of columns) plantWidth += span(col);
@@ -685,8 +710,7 @@ export function assignFids(
   const startTop = startCorner === "tl" || startCorner === "tr";
   const startLeft = startCorner === "tl" || startCorner === "bl";
 
-  const vertical = input.every(b => groups.get(b.row)?.length === 1)
-    && Math.abs(input[0].ringNative[1][1] - input[0].ringNative[0][1]) >
+  const vertical = Math.abs(input[0].ringNative[1][1] - input[0].ringNative[0][1]) >
        Math.abs(input[0].ringNative[1][0] - input[0].ringNative[0][0]);
   const rowEntries = [...groups.entries()].map(([rowId, items]) => {
     const meanY = items.reduce((s, b) => s + b.centerNative[1], 0) / items.length;
@@ -697,8 +721,10 @@ export function assignFids(
   const out: DelineatedBox[] = [];
   let fid = 1;
   rowEntries.forEach((entry, rIdx) => {
-    const rowItems = [...entry.items].sort((a, b) => a.centerNative[0] - b.centerNative[0]);
-    const reverseRow = numbering === "serpentine" ? (startLeft ? rIdx % 2 === 1 : rIdx % 2 === 0) : !startLeft;
+    const rowItems = [...entry.items].sort((a, b) => vertical
+      ? b.centerNative[1] - a.centerNative[1] : a.centerNative[0] - b.centerNative[0]);
+    const forward = vertical ? startTop : startLeft;
+    const reverseRow = forward === (numbering === "serpentine" && rIdx % 2 === 1);
     if (reverseRow) rowItems.reverse();
     rowItems.forEach((box, cIdx) => {
       out.push({

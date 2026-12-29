@@ -46,7 +46,7 @@ type Props = {
   drawMode: boolean;
   areaCorners: Position[] | null;
   onAoiChange: (bounds: Position[] | null) => void;
-  onSelect: (key: string | null) => void;
+  onSelect: (key: string, wholeRow: boolean) => void;
 };
 
 type ProjectedPoly = {
@@ -350,11 +350,11 @@ export function MapCanvas({
             tabIndex={0}
             aria-pressed={p.selected}
             onKeyDown={e => {
-              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(p.key); }
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(p.key, e.shiftKey); }
             }}
             onClick={(e) => {
               e.stopPropagation();
-              onSelect(p.key);
+              onSelect(p.key, e.shiftKey);
             }}
           />
         ))}
