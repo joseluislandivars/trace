@@ -4,6 +4,10 @@ Trace draws rectangular plot boundaries or parallel crop rows from a drone RGB o
 
 [Watch the 44-second walkthrough](https://joseluislandivars.github.io/field-tools/#watch-trace) · [Explore Field Tools](https://joseluislandivars.github.io/field-tools/)
 
+![Trace outlining 80 numbered plots in yellow inside the blue dashed trial area, with border rows excluded.](docs/images/trace-plots.jpg)
+
+*Athalassa, Cyprus. Trace overlays on cropped and rotated [PHENOWEX imagery](https://doi.org/10.5281/zenodo.23529043) by Sajjad et al. (2026), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
+
 ## Run locally
 
 [Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/archive/refs/heads/main.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
