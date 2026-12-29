@@ -9,6 +9,7 @@
     "start": "node scripts/start.mjs",
     "lint": "eslint",
     "test": "vitest run",
+    "test:sample": "node scripts/check-sample.mjs",
     "postinstall": "node scripts/copy-assets.mjs"
   },
   "dependencies": {

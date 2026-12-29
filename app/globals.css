@@ -419,3 +419,15 @@ main:has(.map-dock) .map-legend {
 @media (hover: hover) {
   .unit-picker:hover { background: rgba(0, 113, 227, 0.15); }
 }
+
+/* Leave the middle of the map free for selecting the trial on a phone. */
+@media (max-width: 767px) {
+  .map-chrome {
+    width: calc(100vw - 1.5rem - var(--safe-left) - var(--safe-right));
+    flex-direction: row;
+    justify-content: space-between;
+  }
+  .map-dock { max-width: calc(100vw - 24px - var(--safe-left) - var(--safe-right)); }
+  .area-pill, .area-pill .coords-copy { font-size: 12px; }
+  .area-pill, .area-coords { column-gap: 6px; }
+}

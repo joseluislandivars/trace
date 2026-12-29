@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Info, Layers, Minus, Plus, Trash2, Upload } from "lucide-react";
+import { Crop, Info, Layers, Minus, Plus, Trash2, X } from "lucide-react";
 import proj4 from "proj4";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
@@ -25,7 +25,7 @@ import {
 } from "@/lib/delineate";
 import { exportFieldBookCsvText, exportGeoJsonText, exportShapefileZip, type ExportCrs } from "@/lib/export";
 import type { Position } from "@/lib/geometry";
-import { displayValue, type Unit } from "@/lib/units";
+import { displayValue, inputText, factor, type Unit } from "@/lib/units";
 
 function downloadBlob(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -85,41 +85,30 @@ function FileSlot({
   onClear?: () => void;
 }) {
   const t = useT();
-  const inputRef = useRef<HTMLInputElement | null>(null);
   return (
     <div className="file-row">
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate text-[13px] font-medium text-ink">{label}</span>
-          <span className="inline-flex text-muted" title={hint} aria-label={hint}>
-            <Info className="h-3.5 w-3.5 shrink-0" />
-          </span>
-        </div>
-        <p className="truncate text-[11px] text-muted">{file ? file.name : t("No file chosen")}</p>
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:flex-nowrap">
+        <span className="shrink-0 text-sm">{label}</span>
+        <span className="inline-flex shrink-0 text-muted" title={hint} aria-label={hint} tabIndex={0}>
+          <Info size={14} />
+        </span>
+        {file && <span className="min-w-0 truncate text-xs text-muted max-sm:basis-full" title={file.name}>{file.name}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-1.5">
-        {file && onClear ? (
-          <button
-            type="button"
-            onClick={onClear}
-            className="rounded-full px-2 py-1 text-[11px] text-muted hover:bg-black/5 hover:text-ink"
-          >
-            {t("Remove")}
+      <div className="flex shrink-0 items-center gap-1">
+        {file && onClear && (
+          <button type="button" onClick={onClear} className="rounded-full p-1 text-muted hover:bg-black/5" aria-label={t("Remove") + " · " + label}>
+            <X size={14} />
           </button>
-        ) : null}
-        <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full bg-black/5 px-3 text-xs font-medium text-ink hover:bg-black/10">
-          <Upload className="h-3.5 w-3.5" />
-          <span>{file ? t("Replace") : t("Choose")}</span>
-          <input
-            ref={inputRef}
-            type="file"
-            accept={accept}
-            className="sr-only"
-            onChange={(e) => {
-              onFile(e.target.files?.[0] ?? null);
-              e.target.value = "";
+        )}
+        <label>
+          <input className="sr-only" type="file" aria-label={label} accept={accept}
+            onChange={event => {
+              const file = event.target.files?.[0];
+              if (file) onFile(file);
+              event.target.value = "";
             }}
           />
+          <span className="inline-flex h-8 cursor-pointer items-center rounded-full bg-black/5 px-3 text-[13px]">{file ? t("Replace") : t("Choose")}</span>
         </label>
       </div>
     </div>
@@ -143,6 +132,9 @@ export function TraceApp() {
   const [fieldBook, setFieldBook] = useState<ParsedFieldBook | null>(null);
 
   const [preview, setPreview] = useState<MapOverlayImage | null>(null);
+  const [previewPct, setPreviewPct] = useState<number | null>(null);
+  const [drawMode, setDrawMode] = useState(false);
+  const [areaCorners, setAreaCorners] = useState<Position[] | null>(null);
   const previewUrlRef = useRef<string | null>(null);
 
   const [params, setParams] = useState<DelineateParams>(DEFAULT_PARAMS);
@@ -157,6 +149,11 @@ export function TraceApp() {
   const [boxes, setBoxes] = useState<DelineatedBox[]>([]);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
+  const outputRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (result) outputRef.current?.scrollIntoView({ block: "nearest" });
+  }, [result, selectedKey]);
+
   const workerRef = useRef<Worker | null>(null);
   const previewWorkerRef = useRef<Worker | null>(null);
 
@@ -168,36 +165,78 @@ export function TraceApp() {
     };
   }, []);
 
-  // Load raster preview whenever RGB file changes.
-  useEffect(() => {
+  function clearResult() {
+    setResult(null);
+    setBoxes([]);
+    setSelectedKey(null);
+  }
+
+  function chooseChm(file: File | null) {
+    clearResult();
+    setChmFile(file);
+  }
+
+  function chooseRgb(file: File | null) {
+    clearResult();
+    setRgbFile(file);
     previewWorkerRef.current?.terminate();
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
     }
     setPreview(null);
-    if (!rgbFile) return;
+    setPreviewPct(null);
+    setAreaCorners(null);
+    setDrawMode(false);
+    previewWorkerRef.current = null;
+    if (!file) return;
+    setPreviewPct(0);
 
+    let firstFrame = true;
     const worker = new Worker(new URL("../workers/preview.worker.ts", import.meta.url));
     previewWorkerRef.current = worker;
-    worker.onmessage = async (event: MessageEvent<{ type: string; rgba?: Uint8Array; width?: number; height?: number; corners?: [Position, Position, Position, Position] }>) => {
+    worker.onmessage = async (event: MessageEvent<null | { type: "progress"; percent: number } | { type: "frame"; blob: Blob; corners: [Position, Position, Position, Position]; percent: number } | { type: "rgba"; preview: { rgba: Uint8Array; width: number; height: number; corners: [Position, Position, Position, Position] }; percent: number }>) => {
       if (previewWorkerRef.current !== worker) return;
       const d = event.data;
-      if ((d.type === "frame" || d.type === "done") && d.rgba && d.width && d.height && d.corners) {
+      if (!d) {
+        toast.error(t("Use a north-up RGB GeoTIFF with a projected coordinate system in metres."));
+        setPreviewPct(null);
+        return;
+      }
+      if (d.type === "progress") {
+        setPreviewPct(d.percent);
+        return;
+      }
+      if (d.type === "frame") {
+        const url = URL.createObjectURL(d.blob);
+        if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = url;
+        setPreview({ url, coordinates: d.corners });
+        setPreviewPct(d.percent >= 100 ? null : d.percent);
+        if (firstFrame || d.percent >= 100) {
+          firstFrame = false;
+          setFitKey((k) => k + 1);
+        }
+      } else if (d.type === "rgba") {
         try {
-          const url = await rgbaToObjectUrl(d.rgba, d.width, d.height);
+          const url = await rgbaToObjectUrl(d.preview.rgba, d.preview.width, d.preview.height);
+          if (previewWorkerRef.current !== worker) { URL.revokeObjectURL(url); return; }
           if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
           previewUrlRef.current = url;
-          setPreview({ url, coordinates: d.corners });
-          if (d.type === "done") setFitKey((k) => k + 1);
+          setPreview({ url, coordinates: d.preview.corners });
+          setPreviewPct(d.percent >= 100 ? null : d.percent);
+          if (firstFrame || d.percent >= 100) {
+            firstFrame = false;
+            setFitKey((k) => k + 1);
+          }
         } catch {
-          // Ignore preview encoding hiccups.
+          setPreviewPct(null);
         }
       }
     };
-    worker.postMessage({ file: rgbFile, maxSize: 1024 });
-    return () => worker.terminate();
-  }, [rgbFile]);
+    worker.onerror = () => setPreviewPct(null);
+    worker.postMessage(file);
+  }
 
   // Re-assign FIDs & re-apply CSV join whenever ordering, field book, or boxes change.
   const orderedBoxes = useMemo(() => {
@@ -217,7 +256,7 @@ export function TraceApp() {
 
   const matchedCsvCount = useMemo(() => {
     if (!fieldBook) return 0;
-    return orderedBoxes.filter((b) => Object.keys(b.extra).length > 0).length;
+    return orderedBoxes.filter((b) => fieldBook.byFid.has(b.fid)).length;
   }, [orderedBoxes, fieldBook]);
 
   // Project native CRS boxes to WGS84 for display on MapLibre GL.
@@ -256,7 +295,10 @@ export function TraceApp() {
   const areaSummary = useMemo(() => summarizeAreas(mapFeatures.features), [mapFeatures]);
   const selectedBox = useMemo(() => orderedBoxes.find((b) => b.key === selectedKey) ?? null, [orderedBoxes, selectedKey]);
 
+  const csvRef = useRef<File | null>(null);
   async function handleCsvUpload(file: File | null) {
+    csvRef.current = file;
+    setFieldBook(null);
     setCsvFile(file);
     if (!file) {
       setFieldBook(null);
@@ -264,12 +306,13 @@ export function TraceApp() {
     }
     try {
       const text = await file.text();
+      if (csvRef.current !== file) return;
       const parsed = parseFieldBook(text);
       setFieldBook(parsed);
-      toast.success(fillText("{n} matched CSV rows", { n: parsed.rowCount }));
     } catch {
-      setFieldBook(null);
-      toast.error(t("The run failed."));
+      if (csvRef.current !== file) return;
+      setCsvFile(null);
+      toast.error(t("Use a CSV with a unique positive integer fid for each plot."));
     }
   }
 
@@ -281,6 +324,7 @@ export function TraceApp() {
     workerRef.current?.terminate();
     const worker = new Worker(new URL("../workers/delineate.worker.ts", import.meta.url));
     workerRef.current = worker;
+    clearResult();
     setRunning(true);
     setProgress({ pct: 4, template: "Opening the mosaic" });
     setSelectedKey(null);
@@ -293,13 +337,20 @@ export function TraceApp() {
       } else if (d.type === "result" && d.result) {
         setResult(d.result);
         setBoxes(d.result.boxes);
+        if (d.result.suggested && params.autoTune) {
+          setParams((p) => ({
+            ...p,
+            sensitivity: d.result!.suggested!.sensitivity,
+            minHeightM: d.result!.suggested!.minHeightM,
+            minAreaM2: d.result!.suggested!.minAreaM2,
+          }));
+        }
         setRunning(false);
         setProgress(null);
         setFitKey((k) => k + 1);
-        if (!d.result.boxes.length) {
-          toast.error(t("No plots or rows were detected. Try adjusting the sensitivity or minimum gap."));
-        }
+        worker.terminate();
       } else if (d.type === "error") {
+        worker.terminate();
         toast.error(t(d.message || "The run failed."));
         setRunning(false);
         setProgress(null);
@@ -316,6 +367,7 @@ export function TraceApp() {
       params,
       startCorner,
       numbering,
+      areaCorners,
       maxWorkingSize: 1100,
     });
   }
@@ -358,6 +410,13 @@ export function TraceApp() {
         showLabels={showLabels}
         fitKey={fitKey}
         zoom={zoom}
+        drawMode={drawMode}
+        areaCorners={areaCorners}
+        onAoiChange={(box) => {
+          clearResult();
+          setAreaCorners(box);
+          setDrawMode(false);
+        }}
         onSelect={setSelectedKey}
       />
 
@@ -365,7 +424,7 @@ export function TraceApp() {
         <div className="language-pill glass pointer-events-auto w-fit rounded-full p-[5px]">
           <LanguageToggle className="bg-transparent" />
         </div>
-        <div className="map-toolbar pointer-events-auto flex gap-2">
+        <div className="map-toolbar w-fit pointer-events-auto flex gap-2">
           <div className="map-tool-group glass flex h-10 overflow-hidden rounded-2xl">
             <IconButton label={t("Zoom in")} onClick={() => setZoom((item) => ({ dir: 1, n: (item?.n ?? 0) + 1 }))}>
               <Plus className="h-4 w-4" />
@@ -427,28 +486,24 @@ export function TraceApp() {
           <fieldset disabled={running} className="flex flex-col">
             <div className="flex flex-col gap-1 px-4 py-2">
               <FileSlot
-                label={t("RGB Orthomosaic")}
+                label={t("RGB orthomosaic")}
                 hint={t("GeoTIFF. RGB with red, green and blue as bands 1–3.")}
                 file={rgbFile}
                 accept=".tif,.tiff"
-                onFile={setRgbFile}
-                onClear={() => {
-                  setRgbFile(null);
-                  setResult(null);
-                  setBoxes([]);
-                }}
+                onFile={chooseRgb}
+                onClear={() => chooseRgb(null)}
               />
               <FileSlot
                 label={t("CHM (optional)")}
                 hint={t("GeoTIFF. Canopy height model in metres. Helps separate weeds or closed alleys.")}
                 file={chmFile}
                 accept=".tif,.tiff"
-                onFile={setChmFile}
-                onClear={() => setChmFile(null)}
+                onFile={chooseChm}
+                onClear={() => chooseChm(null)}
               />
               <FileSlot
                 label={t("Field book CSV (optional)")}
-                hint={t("FID 1 in the CSV matches wherever you set FID 1 to start on the boundaries. All extra columns (genotype, name, variety, etc.) are kept.")}
+                hint={t("Match the CSV by fid. Choose where numbering starts below.")}
                 file={csvFile}
                 accept=".csv,text/csv"
                 onFile={(f) => void handleCsvUpload(f)}
@@ -456,7 +511,7 @@ export function TraceApp() {
               />
               <div className="flex items-center justify-between pt-0.5">
                 <p className="text-[11px] leading-snug text-muted pr-2">
-                  {t("FID 1 in the CSV matches wherever you set FID 1 to start on the boundaries. All extra columns (genotype, name, variety, etc.) are kept.")}
+                  {t("Match the CSV by fid. Choose where numbering starts below.")}
                 </p>
                 <a
                   href="/sample/fieldbook_sample.csv"
@@ -467,7 +522,7 @@ export function TraceApp() {
                 </a>
               </div>
               <p className="pt-1 text-[11px] text-muted">
-                {t("Tip: If two flights do not align, run Parcel on each mosaic to align their boundaries.")}
+                {t("Use Parcel to align boundaries across flights.")}
               </p>
             </div>
 
@@ -479,24 +534,48 @@ export function TraceApp() {
                     key={m}
                     type="button"
                     aria-pressed={params.mode === m}
-                    onClick={() => setParams((p) => ({ ...p, mode: m }))}
-                    className={`rounded-xl border px-2.5 py-2 text-left text-xs transition ${
+                    onClick={() => { if (params.mode !== m) clearResult(); setParams((p) => ({ ...p, mode: m })); }}
+                    className={`h-8 rounded-full px-3 text-[13px] font-medium transition-colors ${
                       params.mode === m
-                        ? "border-blue bg-blue/8 font-semibold text-blue"
-                        : "border-black/10 bg-white/70 text-ink hover:bg-white"
+                        ? "bg-blue text-white"
+                        : "bg-black/5 text-ink hover:bg-black/10"
                     }`}
                   >
-                    {t(m === "plots" ? "Plots (with alleys)" : "Rows (spaced strips)")}
+                    {t(m === "plots" ? "Plots" : "Rows")}
                   </button>
                 ))}
               </div>
               <p className="mt-1 text-[11px] text-muted">
                 {t(
                   params.mode === "plots"
-                    ? "Distinct plots with bare spacing between them on all sides, such as alfalfa or research trials."
+                    ? "Right-drag to rotate the map. Select only the trial to exclude border rows."
                     : "Non-overlapping parallel crop rows separated by inter-row spacing.",
                 )}
               </p>
+              <div className="mt-2 flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!preview}
+                  onClick={() => setDrawMode((d) => !d)}
+                  className={drawMode ? "bg-blue text-white ring-1 ring-blue" : "border border-blue/30 bg-blue/8 font-medium text-blue hover:bg-blue/15"}
+                >
+                  <Crop className="mr-1 h-3.5 w-3.5" />
+                  {drawMode ? t("Drag on mosaic…") : areaCorners ? t("Redraw area") : t("Select area")}
+                </Button>
+                {areaCorners ? (
+                  <button
+                    type="button"
+                    onClick={() => { clearResult(); setAreaCorners(null); setDrawMode(false); }}
+                    className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] text-muted hover:bg-black/5 hover:text-ink"
+                  >
+                    <X className="h-3 w-3" />
+                    {t("Clear area")}
+                  </button>
+                ) : previewPct != null ? (
+                  <span className="text-[11px] text-muted">{t("Previewing mosaic")} {Math.round(previewPct)}%</span>
+                ) : null}
+              </div>
             </div>
 
             <div className="border-t border-black/5 px-4 py-2">
@@ -521,156 +600,177 @@ export function TraceApp() {
               </div>
             </div>
 
-            <details className="border-t border-black/5 px-4 py-2">
-              <summary className="cursor-pointer text-sm font-medium text-ink">{t("Settings")} · {t("Advanced")}</summary>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <label className="field">
-                  <span>{t("Vegetation sensitivity")}</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0.4"
-                    max="2.0"
-                    value={params.sensitivity}
-                    onChange={(e) => setParams((p) => ({ ...p, sensitivity: Number(e.target.value) || 1.0 }))}
-                  />
-                </label>
-                <label className="field">
-                  <span>{t("Min height")} (m)</span>
-                  <input
-                    type="number"
-                    step="0.02"
-                    min="0"
-                    value={params.minHeightM}
-                    onChange={(e) => setParams((p) => ({ ...p, minHeightM: Number(e.target.value) || 0 }))}
-                  />
-                </label>
-                <label className="field">
-                  <span>{t("Edge trim")} (m)</span>
-                  <input
-                    type="number"
-                    step="0.05"
-                    min="0"
-                    value={params.edgeTrimM}
-                    onChange={(e) => setParams((p) => ({ ...p, edgeTrimM: Number(e.target.value) || 0 }))}
-                  />
-                </label>
-                <label className="field">
-                  <span>{t("Min area")} (m²)</span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min="0"
-                    value={params.minAreaM2}
-                    onChange={(e) => setParams((p) => ({ ...p, minAreaM2: Number(e.target.value) || 0 }))}
-                  />
-                </label>
-                <label className="field">
-                  <span>{t("Angle override (deg)")}</span>
-                  <input
-                    type="number"
-                    step="0.5"
-                    placeholder={t("Auto")}
-                    value={params.angleOverrideDeg ?? ""}
-                    onChange={(e) =>
-                      setParams((p) => ({
-                        ...p,
-                        angleOverrideDeg: e.target.value === "" ? null : Number(e.target.value),
-                      }))
-                    }
-                  />
-                </label>
-                <label className="field">
-                  <span>{t("Output CRS")}</span>
-                  <select value={exportCrs} onChange={(e) => setExportCrs(e.target.value as ExportCrs)}>
-                    <option value="epsg4326">{t("EPSG:4326 (Lat/Lon)")}</option>
-                    <option value="utm">{t("Projected UTM")}</option>
-                  </select>
-                </label>
+            <details className="mx-4 my-1 rounded-2xl bg-black/[0.03] px-3 py-2 text-sm">
+              <summary className="cursor-pointer">{t("Advanced")}</summary>
+              <div onChange={clearResult}>
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-ink">
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={params.autoTune}
+                      onChange={(e) => setParams((p) => ({ ...p, autoTune: e.target.checked }))}
+                    />
+                    <span>{t("Auto settings")}</span>
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={params.uniformSize}
+                      onChange={(e) => setParams((p) => ({ ...p, uniformSize: e.target.checked }))}
+                    />
+                    <span>{t("Uniform plot size")}</span>
+                  </label>
+                </div>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <label className="field">
+                    <span>{t("Vegetation sensitivity")}</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.4"
+                      max="2.0"
+                      value={params.sensitivity || ""}
+                      onChange={(e) => setParams((p) => ({ ...p, autoTune: false, sensitivity: Number(e.target.value) }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("Min height")} ({unit})</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={inputText(params.minHeightM, factor(unit))}
+                      onChange={(e) => setParams((p) => ({ ...p, autoTune: false, minHeightM: Math.max(0, Number(e.target.value) || 0) / factor(unit) }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("Edge trim")} ({unit})</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={inputText(params.edgeTrimM, factor(unit))}
+                      onChange={(e) => setParams((p) => ({ ...p, edgeTrimM: Math.max(0, Number(e.target.value) || 0) / factor(unit) }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("Min area")} ({unit}²)</span>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={inputText(params.minAreaM2, factor(unit, true))}
+                      onChange={(e) => setParams((p) => ({ ...p, autoTune: false, minAreaM2: Math.max(0, Number(e.target.value) || 0) / factor(unit, true) }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("Angle override (deg)")}</span>
+                    <input
+                      type="number"
+                      step="0.5"
+                      placeholder={t("Auto")}
+                      value={params.angleOverrideDeg ?? ""}
+                      onChange={(e) =>
+                        setParams((p) => ({
+                          ...p,
+                          angleOverrideDeg: e.target.value === "" ? null : Number(e.target.value),
+                        }))
+                      }
+                    />
+                  </label>
+                  <label className="field">
+                    <span>{t("Output CRS")}</span>
+                    <select value={exportCrs} onChange={(e) => { e.stopPropagation(); setExportCrs(e.target.value as ExportCrs); }}>
+                      <option value="epsg4326">{t("EPSG:4326 (Lat/Lon)")}</option>
+                      <option value="utm">{t("Mosaic CRS")}</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </details>
-
-            <div className="flex items-center gap-2 border-t border-black/5 px-4 py-3">
-              <Button className="flex-1 bg-blue text-white hover:bg-blue/90" onClick={runDelineation} disabled={!rgbFile || running}>
-                {running ? t("Delineating…") : t("Delineate")}
-              </Button>
-              {running ? (
-                <Button variant="secondary" onClick={stopRun}>
-                  {t("Stop")}
-                </Button>
-              ) : null}
-            </div>
           </fieldset>
 
-          {progress ? (
-            <div className="px-4 pb-3">
-              <div className="mb-1 flex justify-between text-[11px] text-muted">
-                <span>{t(progress.template)}</span>
-                <span>{progress.pct}%</span>
-              </div>
-              <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
-                <div className="h-full bg-blue transition-all" style={{ width: `${progress.pct}%` }} />
-              </div>
-            </div>
-          ) : null}
+          <div className="flex items-center gap-2 px-4 py-3">
+            <Button className="flex-1" variant={running ? "secondary" : "primary"} onClick={running ? stopRun : runDelineation} disabled={!rgbFile || drawMode || (!params.autoTune && (params.sensitivity < 0.4 || params.sensitivity > 2))}>
+              {running ? t("Stop") : t("Delineate")}
+            </Button>
+          </div>
+          <div ref={outputRef}>
+            {result?.warning && (
+              <p role="status" className="px-4 pb-3 text-sm text-amber-900">
+                {t(result.warning === "sparse"
+                  ? "Green cover is sparse. If plants are still small, wait for the next flight before tracing boundaries."
+                  : "Check the spacing and plot count. Select just the trial and try again if boundaries are missing or merged.")}
+              </p>
+            )}
 
-          {result && orderedBoxes.length > 0 ? (
-            <div className="border-t border-black/5 px-4 py-3">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <div className="text-xs text-ink">
-                  <span className="font-semibold">
-                    {fillText(result.mode === "rows" ? "{n} rows" : "{n} plots", { n: orderedBoxes.length })}
-                  </span>
-                  <span className="ml-2 text-muted">
-                    {t("Angle")}: {result.angleDeg.toFixed(1)}°
-                  </span>
-                  {fieldBook ? (
-                    <span className="ml-2 text-muted">
-                      · {fillText("{n} matched CSV rows", { n: matchedCsvCount })}
+            {progress ? (
+              <div className="px-4 pb-3" role="status">
+                <div className="mb-1 flex justify-between text-[11px] text-muted">
+                  <span>{t(progress.template)}</span>
+                  <span>{progress.pct}%</span>
+                </div>
+                <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
+                  <div className="h-full bg-blue transition-all" style={{ width: `${progress.pct}%` }} />
+                </div>
+              </div>
+            ) : null}
+
+            {result && orderedBoxes.length > 0 ? (
+              <div className="border-t border-black/5 px-4 py-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-ink">
+                    <span className="font-semibold">
+                      {fillText(result.mode === "rows" ? "{n} rows" : "{n} plots", { n: orderedBoxes.length })}
                     </span>
-                  ) : null}
+                    <span className="ml-2 text-muted">
+                      {t("Angle")}: {result.angleDeg.toFixed(1)}°
+                    </span>
+                    {fieldBook ? (
+                      <span className="ml-2 text-muted">
+                        · {fillText("{n} matched CSV rows", { n: matchedCsvCount })}
+                      </span>
+                    ) : null}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-[11px] text-muted">
+                    <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
+                    <span>{t("Show FID labels")}</span>
+                  </label>
                 </div>
-                <label className="flex items-center gap-1.5 text-[11px] text-muted">
-                  <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
-                  <span>{t("Show FID labels")}</span>
-                </label>
-              </div>
 
-              {selectedBox ? (
-                <div className="mb-2 flex items-center justify-between rounded-xl bg-black/[0.04] px-3 py-2 text-xs">
-                  <span>
-                    <strong>FID {selectedBox.fid}</strong> · {t("Row")} {selectedBox.row}, {t("Col")} {selectedBox.col} ·{" "}
-                    {displayValue(selectedBox.areaM2, unit, true)} {unit}²
-                    {selectedBox.extra.name ? ` · ${selectedBox.extra.name}` : ""}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={deleteSelected}
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-red-600 hover:bg-red-50"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>{t("Delete selected")}</span>
-                  </button>
+                {selectedBox ? (
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1 rounded-xl bg-black/[0.04] px-3 py-2 text-xs">
+                    <span>
+                      <strong>FID {selectedBox.fid}</strong> · {t("Row")} {selectedBox.row}, {t("Col")} {selectedBox.col} ·{" "}
+                      {displayValue(selectedBox.areaM2, unit, true)?.toFixed(2)} {unit}²
+                      {selectedBox.extra.name ? ` · ${selectedBox.extra.name}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={deleteSelected}
+                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-red-600 hover:bg-red-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>{t("Delete selected")}</span>
+                    </button>
+                  </div>
+                ) : null}
+
+                <h2 className="mb-1.5 text-sm font-medium">{t("Export")}</h2>
+                <div className="grid grid-cols-[1fr_auto_1fr] gap-1.5">
+                  <Button size="sm" variant="secondary" onClick={() => void handleExport("geojson")}>
+                    <span className="whitespace-nowrap">{t("GeoJSON")}</span>
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => void handleExport("shp")}>
+                    <span className="whitespace-nowrap">{t("Shapefile ZIP")}</span>
+                  </Button>
+                  <Button size="sm" variant="secondary" onClick={() => void handleExport("csv")}>
+                    <span className="whitespace-nowrap">CSV</span>
+                  </Button>
                 </div>
-              ) : null}
-
-              <h2 className="mb-1.5 text-sm font-medium">{t("Export")}</h2>
-              <div className="grid grid-cols-3 gap-1.5">
-                <Button size="sm" variant="secondary" onClick={() => void handleExport("geojson")}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  {t("GeoJSON")}
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => void handleExport("shp")}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  {t("Shapefile ZIP")}
-                </Button>
-                <Button size="sm" variant="secondary" onClick={() => void handleExport("csv")}>
-                  <Download className="mr-1 h-3.5 w-3.5" />
-                  {t("Field book CSV")}
-                </Button>
               </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
         </section>
       </div>
     </main>

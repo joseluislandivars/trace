@@ -101,16 +101,33 @@ export async function readChmOnGrid(
     maxY = Math.max(maxY, y);
   }
   const pad = Math.abs(source.transform.a) + Math.abs(source.transform.b) + Math.abs(source.transform.d) + Math.abs(source.transform.e);
-  const win = windowForImage(source.full, [minX - pad, minY - pad, maxX + pad, maxY + pad]);
+  const queryBox: BBox = [minX - pad, minY - pad, maxX + pad, maxY + pad];
+  const span = Math.max(queryBox[2] - queryBox[0], queryBox[3] - queryBox[1]);
+  const targetRes = span / Math.max(destWidth, destHeight, 1);
+  const level = chooseLevel(source.levels, targetRes);
+  const win = windowForImage(level, queryBox);
   if (!win) return new Float64Array(destWidth * destHeight).fill(Number.NaN);
-  assertWindow(win);
-  const raw = await source.full.image.readRasters({
-    window: [win.col, win.row, win.col + win.width, win.row + win.height],
-    samples: [0],
-    interleave: false,
-  });
-  const values = raw[0];
-  return sampleNearest(destWidth, destHeight, dest, values, win.width, win.height, windowTransform(source.transform, win.col, win.row), source.nodata, project ?? undefined);
+  // Downsample large CHMs during read so huge GeoTIFFs (e.g. 14k x 11k) stay fast and within memory.
+  const readScale = Math.min(1, Math.max(destWidth, destHeight) / Math.max(win.width, win.height, 1));
+  const readWidth = Math.max(1, Math.round(win.width * readScale));
+  const readHeight = Math.max(1, Math.round(win.height * readScale));
+  if (readWidth * readHeight > MAX_WINDOW) {
+    throw new PlotError("A plot window is too large to read. Use coarser imagery or a shorter search.");
+  }
+  // GeoTIFF.js resamples after decoding. Bound the source reads too.
+  const [values] = await readPreview(level.image, win, [0], readWidth, readHeight);
+  const baseTransform = windowTransform(level.transform, win.col, win.row);
+  const sx = win.width / readWidth;
+  const sy = win.height / readHeight;
+  const sampledTransform: Affine = {
+    a: baseTransform.a * sx,
+    b: baseTransform.b * sy,
+    c: baseTransform.c,
+    d: baseTransform.d * sx,
+    e: baseTransform.e * sy,
+    f: baseTransform.f,
+  };
+  return sampleNearest(destWidth, destHeight, dest, values, readWidth, readHeight, sampledTransform, source.nodata, project ?? undefined);
 }
 
 export async function previewRgb(source: OpenedRaster, box: BBox, maxSize = 960, onFrame?: (frame: RgbPreview, percent: number) => void, onProgress?: (percent: number) => void): Promise<RgbPreview | null> {
@@ -165,7 +182,7 @@ async function imagesOf(blob: Blob) {
     const base = images[0];
     // Keep covering RGB overviews even when the band count differs from the
     // full image. Single-band internal masks stay out of the preview pyramid.
-    if (base && (image.getSamplesPerPixel() < 3 || width >= base.width || height >= base.height)) continue;
+    if (base && ((base.image.getSamplesPerPixel() >= 3 && image.getSamplesPerPixel() < 3) || image.getBitsPerSample(0) === 1 || width >= base.width || height >= base.height)) continue;
     let transform = affineOf(image);
     if ((!transform || transform.a === 0 || transform.e === 0) && base && width > 0 && height > 0) {
       const factorX = base.width / width;

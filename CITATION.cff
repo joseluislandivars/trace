@@ -6,3 +6,5 @@ authors:
   - family-names: Landivar Scott
     given-names: Jose L.
 license: MIT
+version: "1.0.0"
+repository-code: "https://github.com/joseluislandivars/trace"

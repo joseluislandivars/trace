@@ -1,3 +1,4 @@
+import { isGreen } from "@/lib/canopeo";
 import type { Crs } from "@/lib/crs";
 import type { Position } from "@/lib/geometry";
 
@@ -7,6 +8,10 @@ export type NumberingOrder = "standard" | "serpentine";
 
 export type DelineateParams = {
   mode: LayoutMode;
+  /** Automatically tune sensitivity, min height, and min area from the uploaded mosaic/CHM. */
+  autoTune: boolean;
+  /** Enforce identical width and height across every detected plot (or identical row thickness in rows mode). */
+  uniformSize: boolean;
   /** Threshold multiplier around Otsu (0.6 = more canopy, 1.4 = stricter canopy). */
   sensitivity: number;
   /** Minimum canopy height in metres when a CHM is supplied. */
@@ -23,8 +28,10 @@ export type DelineateParams = {
 
 export const DEFAULT_PARAMS: DelineateParams = {
   mode: "plots",
-  sensitivity: 1.0,
-  minHeightM: 0.08,
+  autoTune: true,
+  uniformSize: true,
+  sensitivity: 0.85,
+  minHeightM: 0.02,
   minGapPx: 0,
   edgeTrimM: 0,
   minAreaM2: 0.5,
@@ -32,41 +39,36 @@ export const DEFAULT_PARAMS: DelineateParams = {
 };
 
 export type DelineatedBox = {
-  /** Temporary stable key before/after delete & renumbering. */
   key: string;
-  /** 1-based FID after ordering. */
   fid: number;
-  /** 1-based row index after ordering. */
   row: number;
-  /** 1-based column index after ordering (always 1..N per row; rows mode = 1). */
   col: number;
-  /** Polygon ring in the mosaic's native projected CRS (5 positions, closed). */
   ringNative: Position[];
-  /** Polygon center in native CRS for sorting/numbering. */
   centerNative: Position;
-  /** Area in square metres (approximate native CRS units^2). */
   areaM2: number;
-  /** Length and width in metres along the primary rotated axes. */
   lengthM: number;
   widthM: number;
-  /** Attached field-book attributes matched on fid. */
   extra: Record<string, string | number | null>;
 };
 
 export type WorkingGrid = {
   width: number;
   height: number;
-  /** RGB values packed as Uint8Array length width*height*3. */
   rgb: Uint8Array;
-  /** Valid mask (1 = inside raster footprint, 0 = nodata/transparent). */
   valid: Uint8Array;
-  /** Optional CHM heights in metres aligned to the exact same width*height grid. */
   chm?: Float32Array | null;
-  /** Map coordinates of pixel (0, 0) top-left corner and pixel size in native CRS units. */
   originX: number;
   originY: number;
   pixelSizeX: number;
   pixelSizeY: number;
+};
+
+export type SuggestedStats = {
+  sensitivity: number;
+  minHeightM: number;
+  minAreaM2: number;
+  canopyPct: number;
+  chmP90M: number | null;
 };
 
 export type DelineationResult = {
@@ -77,8 +79,9 @@ export type DelineationResult = {
   workingWidth: number;
   workingHeight: number;
   usedChm: boolean;
-  /** True if the mosaic had a valid projected CRS in metres. */
   hasGeoreference: boolean;
+  suggested?: SuggestedStats;
+  warning: "sparse" | "uncertain" | null;
 };
 
 /** Compute ExG (Excess Green) normalized index for a pixel in [−1, 2]. */
@@ -142,6 +145,66 @@ export function otsuThreshold(values: Float32Array, valid: Uint8Array, bins = 12
   return min + (bestBin / (bins - 1)) * (max - min);
 }
 
+/**
+ * Inspect the uploaded mosaic/AOI (and optional CHM) to automatically suggest
+ * sensitivity, minimum height, and minimum area — tuned for both small seedlings
+ * (like January alfalfa) and tall closed canopies.
+ */
+export function suggestParams(grid: WorkingGrid): SuggestedStats {
+  const n = grid.width * grid.height;
+  const exg = new Float32Array(n);
+  let validCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (!grid.valid[i]) {
+      exg[i] = -1;
+      continue;
+    }
+    const j = i * 3;
+    exg[i] = computeExg(grid.rgb[j], grid.rgb[j + 1], grid.rgb[j + 2]);
+    validCount++;
+  }
+  const thresh = Math.max(0.02, otsuThreshold(exg, grid.valid));
+  let canopyCount = 0;
+  for (let i = 0; i < n; i++) {
+    if (grid.valid[i] && exg[i] >= thresh) canopyCount++;
+  }
+  const canopyPct = validCount > 0 ? (canopyCount / validCount) * 100 : 0;
+
+  let chmP90M: number | null = null;
+  let minHeightM = 0.02;
+  if (grid.chm && grid.chm.length === n) {
+    const sample: number[] = [];
+    const stride = Math.max(1, Math.floor(n / 12000));
+    for (let i = 0; i < n; i += stride) {
+      const h = grid.chm[i];
+      if (grid.valid[i] && Number.isFinite(h) && h > -0.2 && h < 15) {
+        sample.push(h);
+      }
+    }
+    if (sample.length >= 20) {
+      sample.sort((a, b) => a - b);
+      chmP90M = sample[Math.floor(sample.length * 0.9)];
+      if (chmP90M < 0.12) minHeightM = 0.0; // Very short plants: don't cut canopy by height
+      else if (chmP90M < 0.3) minHeightM = 0.02;
+      else minHeightM = Math.round(Math.min(0.18, chmP90M * 0.18) * 100) / 100;
+    }
+  }
+
+  // Sparse/small plants → lower sensitivity so faint green rows stay intact.
+  const sensitivity = canopyPct < 20 ? 0.72 : canopyPct < 40 ? 0.85 : 1.0;
+  const fieldAreaM2 =
+    grid.width * Math.abs(grid.pixelSizeX) * grid.height * Math.abs(grid.pixelSizeY);
+  const minAreaM2 = Math.max(0.25, Math.round(Math.min(2.0, fieldAreaM2 * 0.002) * 100) / 100);
+
+  return {
+    sensitivity,
+    minHeightM,
+    minAreaM2,
+    canopyPct: Math.round(canopyPct * 10) / 10,
+    chmP90M: chmP90M != null ? Math.round(chmP90M * 100) / 100 : null,
+  };
+}
+
 /** Build a binary canopy mask from RGB (ExG) + optional CHM height gate. */
 export function buildCanopyMask(grid: WorkingGrid, params: DelineateParams): Uint8Array {
   const n = grid.width * grid.height;
@@ -155,134 +218,76 @@ export function buildCanopyMask(grid: WorkingGrid, params: DelineateParams): Uin
     exg[i] = computeExg(grid.rgb[j], grid.rgb[j + 1], grid.rgb[j + 2]);
   }
   const baseThresh = otsuThreshold(exg, grid.valid);
-  // Sensitivity > 1 raises threshold (stricter, more alley separation); < 1 captures sparser canopy.
-  const thresh = Math.max(0.02, baseThresh * params.sensitivity);
+  const thresh = Math.max(0.015, baseThresh * params.sensitivity);
 
   const mask = new Uint8Array(n);
   const chm = grid.chm;
-  const hasChm = Boolean(chm && chm.length === n);
+  const hasChm = Boolean(chm && chm.length === n && params.minHeightM > 0);
   for (let i = 0; i < n; i++) {
     if (!grid.valid[i]) continue;
-    const greenOk = exg[i] >= thresh;
+    // Use Plot's Canopeo rule to reject warm soil in automatic mode.
+    const j = 3 * i;
+    const greenOk = exg[i] >= thresh && (!params.autoTune ||
+      isGreen(grid.rgb[j], grid.rgb[j + 1], grid.rgb[j + 2]));
     if (hasChm && chm) {
       const h = chm[i];
-      // Require either tall canopy or strong greenness; suppresses flat green alley weeds when CHM is valid.
-      const heightOk = Number.isFinite(h) && h >= params.minHeightM;
-      mask[i] = Number.isFinite(h) ? (greenOk && heightOk ? 1 : 0) : (greenOk ? 1 : 0);
+      const hValid = Number.isFinite(h) && h > -0.5 && h < 20;
+      const heightOk = hValid && h >= params.minHeightM;
+      mask[i] = hValid ? (greenOk && heightOk ? 1 : 0) : (greenOk ? 1 : 0);
     } else {
       mask[i] = greenOk ? 1 : 0;
     }
   }
-  return morphOpenClose(mask, grid.width, grid.height, 1);
+  return mask;
 }
 
-function morphOpenClose(src: Uint8Array, w: number, h: number, r: number): Uint8Array {
-  const eroded = morphPass(src, w, h, r, false);
-  const opened = morphPass(eroded, w, h, r, true);
-  const dilated = morphPass(opened, w, h, r, true);
-  return morphPass(dilated, w, h, r, false);
-}
-
-function morphPass(src: Uint8Array, w: number, h: number, r: number, dilate: boolean): Uint8Array {
-  const out = new Uint8Array(w * h);
-  for (let y = 0; y < h; y++) {
-    const y0 = Math.max(0, y - r);
-    const y1 = Math.min(h - 1, y + r);
-    for (let x = 0; x < w; x++) {
-      const x0 = Math.max(0, x - r);
-      const x1 = Math.min(w - 1, x + r);
-      let hit = dilate ? 0 : 1;
-      for (let yy = y0; yy <= y1; yy++) {
-        const rowOff = yy * w;
-        for (let xx = x0; xx <= x1; xx++) {
-          const v = src[rowOff + xx];
-          if (dilate ? v === 1 : v === 0) {
-            hit = dilate ? 1 : 0;
-            break;
-          }
-        }
-        if (dilate ? hit === 1 : hit === 0) break;
-      }
-      out[y * w + x] = hit;
-    }
-  }
-  return out;
-}
-
-/**
- * Estimate dominant crop row / plot orientation (degrees in [-45, 45]) directly in pixel space
- * by maximizing variance of the 1D horizontal projection profile.
+/** Concentration in both projections distinguishes plot alleys from the field outline.
+ * Sample by foreground index instead of a regular pixel lattice (which favours 0°).
  */
-export function estimateOrientation(mask: Uint8Array, w: number, h: number): number {
-  const cx = w / 2;
-  const cy = h / 2;
-  const stride = Math.max(1, Math.floor(Math.sqrt((w * h) / 60000)));
-  const ptsX: number[] = [];
-  const ptsY: number[] = [];
-  for (let y = 0; y < h; y += stride) {
-    const rowOff = y * w;
-    for (let x = 0; x < w; x += stride) {
-      if (mask[rowOff + x]) {
-        ptsX.push(x - cx);
-        ptsY.push(y - cy);
-      }
-    }
+export function estimateOrientation(mask: Uint8Array, w: number, h: number, rows = false): number {
+  const count = mask.reduce((sum, value) => sum + value, 0);
+  if (count < 20) return 0;
+  const stride = Math.ceil(count / 80000);
+  const xs: number[] = [], ys: number[] = [];
+  let index = 0;
+  for (let i = 0; i < mask.length; i++) {
+    if (!mask[i] || index++ % stride) continue;
+    xs.push(i % w + 0.5 - w / 2);
+    ys.push(Math.floor(i / w) + 0.5 - h / 2);
   }
-  if (ptsX.length < 20) return 0;
-
-  const diag = Math.ceil(Math.hypot(w, h));
-  const half = Math.ceil(diag / 2);
-  const scoreAngle = (deg: number) => {
-    const rad = (deg * Math.PI) / 180;
-    const sin = Math.sin(rad);
-    const cos = Math.cos(rad);
-    const bins = new Uint32Array(diag + 2);
-    for (let i = 0; i < ptsX.length; i++) {
-      const yr = ptsY[i] * cos - ptsX[i] * sin + half;
-      const b = yr | 0;
-      if (b >= 0 && b < bins.length) bins[b]++;
-    }
+  const half = Math.ceil(Math.hypot(w, h) / 2) + 2;
+  const px = new Uint32Array(2 * half), py = new Uint32Array(2 * half);
+  function energy(p: Uint32Array) {
     let sum = 0;
-    let sumSq = 0;
-    let count = 0;
-    for (let b = 0; b < bins.length; b++) {
-      const v = bins[b];
-      if (v === 0 && count === 0) continue;
-      sum += v;
-      sumSq += v * v;
-      count++;
+    for (let i = 1; i < p.length - 1; i++) sum += (p[i-1] + p[i] + p[i+1]) ** 2;
+    return sum;
+  }
+  let best = -1, angle = 0;
+  function score(deg: number) {
+    const rad = deg * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    px.fill(0);
+    py.fill(0);
+    for (let i = 0; i < xs.length; i++) {
+      px[Math.floor(xs[i] * c + ys[i] * s + half)]++;
+      py[Math.floor(ys[i] * c - xs[i] * s + half)]++;
     }
-    if (count === 0) return 0;
-    const mean = sum / count;
-    return sumSq / count - mean * mean;
-  };
-
-  let bestDeg = 0;
-  let bestScore = -1;
-  // Coarse sweep: −45° to +45° in 1° steps
-  for (let d = -45; d <= 45; d += 1) {
-    const s = scoreAngle(d);
-    if (s > bestScore) {
-      bestScore = s;
-      bestDeg = d;
+    const x = energy(px), y = energy(py);
+    const value = rows ? Math.max(x, y) : x * y;
+    if (value > best) {
+      best = value;
+      angle = rows && x > y ? deg + (deg < 0 ? 90 : -90) : deg;
     }
   }
-  // Fine sweep: ±1.5° in 0.25° steps
-  const start = Math.max(-45, bestDeg - 1.5);
-  const end = Math.min(45, bestDeg + 1.5);
-  for (let d = start; d <= end; d += 0.25) {
-    const s = scoreAngle(d);
-    if (s > bestScore) {
-      bestScore = s;
-      bestDeg = d;
-    }
-  }
-  return Math.round(bestDeg * 100) / 100;
+  for (let d = -45; d < 45; d++) score(d);
+  const coarse = angle;
+  for (let k = -10; k <= 10; k++) score(coarse + k / 10);
+  if (!rows && Math.abs(angle) > 45) angle -= Math.sign(angle) * 90;
+  return Math.round(angle * 10) / 10;
 }
 
 type Segment = { start: number; end: number };
 
-/** Extract contiguous active runs from a 1D projection profile with gap bridging. */
 function findSegments(profile: Float32Array, minVal: number, minLen: number, maxBridge: number): Segment[] {
   const raw: Segment[] = [];
   let inRun = false;
@@ -299,7 +304,6 @@ function findSegments(profile: Float32Array, minVal: number, minLen: number, max
   }
   if (inRun) raw.push({ start, end: profile.length - 1 });
 
-  // Merge segments separated by gaps smaller than maxBridge (noise specks).
   const merged: Segment[] = [];
   for (const seg of raw) {
     const prev = merged[merged.length - 1];
@@ -312,7 +316,6 @@ function findSegments(profile: Float32Array, minVal: number, minLen: number, max
   return merged.filter((s) => s.end - s.start + 1 >= minLen);
 }
 
-/** Smooth a 1D array with a symmetric box filter. */
 function smooth1D(src: Float32Array, radius: number): Float32Array {
   if (radius <= 0) return src;
   const out = new Float32Array(src.length);
@@ -326,6 +329,13 @@ function smooth1D(src: Float32Array, radius: number): Float32Array {
   return out;
 }
 
+function median(values: number[]): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
 function rotatePoint(x: number, y: number, cx: number, cy: number, rad: number): [number, number] {
   const dx = x - cx;
   const dy = y - cy;
@@ -334,28 +344,63 @@ function rotatePoint(x: number, y: number, cx: number, cy: number, rad: number):
   return [dx * cos - dy * sin + cx, dx * sin + dy * cos + cy];
 }
 
+const span = (s: Segment) => s.end - s.start + 1;
+const midpoint = (s: Segment) => (s.start + s.end + 1) / 2;
+
+function bands(profile: Float32Array, fraction: number, size: number, gap: number, uniform: boolean) {
+  const smoothed = smooth1D(profile, 1);
+  const peak = smoothed.reduce((a, b) => Math.max(a, b), 0);
+  const runs = findSegments(smoothed, Math.max(2, fraction * peak), Math.max(4, Math.round(size * 0.009)), gap);
+  if (!uniform || runs.length < 3) return runs;
+  const typical = median(runs.map(span));
+  const similar = runs.filter(s => span(s) >= typical * 0.52 && span(s) <= typical * 1.7);
+  if (similar.length < 4) return similar;
+  const distances = similar.slice(1).map((s, i) => midpoint(s) - midpoint(similar[i]));
+  const limit = 2.2 * median(distances);
+  // Exclude isolated vegetation, without closing real gaps between blocks.
+  return similar.filter((_, i) => distances[i - 1] <= limit || distances[i] <= limit);
+}
+
+// Limit uniform sizes to the tightest spacing. Shared axes keep neighbouring
+// polygons disjoint even with asymmetric canopy or unequal alley widths.
+function dimensions(runs: Segment[], uniform: boolean) {
+  let common = median(runs.map(span));
+  for (let i = 1; i < runs.length; i++) common = Math.min(common, midpoint(runs[i]) - midpoint(runs[i - 1]) - 0.5);
+  return runs.map(s => ({ ...s, mid: midpoint(s), size: uniform ? common : span(s) }));
+}
+
 /**
  * Core delineation algorithm on a pre-prepared WorkingGrid.
- * Works identically for Plots (spaced on both axes, irregular alleys preserved)
- * and Rows (non-overlapping parallel row strips with spacing between them).
+ * Uses joint row-band and global column-band projection with uniform plot sizing
+ * so sparse/small plots still receive clean, identical-size boundaries.
  */
 export function delineateGrid(
   grid: WorkingGrid,
-  params: DelineateParams,
+  inputParams: DelineateParams,
   crs: Crs,
   order: { startCorner: StartCorner; numbering: NumberingOrder } = { startCorner: "tl", numbering: "standard" },
 ): DelineationResult {
   const { width: w, height: h } = grid;
+  const suggested = suggestParams(grid);
+  const params: DelineateParams = inputParams.autoTune
+    ? {
+        ...inputParams,
+        sensitivity: suggested.sensitivity,
+        minHeightM: suggested.minHeightM,
+        minAreaM2: suggested.minAreaM2,
+      }
+    : inputParams;
+
   const mask = buildCanopyMask(grid, params);
-  const angleDeg = params.angleOverrideDeg != null && Number.isFinite(params.angleOverrideDeg)
-    ? params.angleOverrideDeg
-    : estimateOrientation(mask, w, h);
+  const angleDeg =
+    params.angleOverrideDeg != null && Number.isFinite(params.angleOverrideDeg)
+      ? params.angleOverrideDeg
+      : estimateOrientation(mask, w, h, params.mode === "rows");
 
   const rad = (angleDeg * Math.PI) / 180;
   const cx = w / 2;
   const cy = h / 2;
 
-  // Compute rotated canvas bounds so nothing gets clipped.
   const corners: [number, number][] = [
     rotatePoint(0, 0, cx, cy, -rad),
     rotatePoint(w, 0, cx, cy, -rad),
@@ -369,98 +414,86 @@ export function delineateGrid(
   const rw = Math.max(1, maxRX - minRX);
   const rh = Math.max(1, maxRY - minRY);
 
-  // Sample mask into rotated frame (nearest neighbor).
   const rotMask = new Uint8Array(rw * rh);
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
   for (let ry = 0; ry < rh; ry++) {
-    const dy = ry + minRY - cy;
+    const dy = ry + 0.5 + minRY - cy;
     const rowOff = ry * rw;
     for (let rx = 0; rx < rw; rx++) {
-      const dx = rx + minRX - cx;
-      const sx = Math.round(dx * cos - dy * sin + cx);
-      const sy = Math.round(dx * sin + dy * cos + cy);
+      const dx = rx + 0.5 + minRX - cx;
+      const sx = Math.floor(dx * cos - dy * sin + cx);
+      const sy = Math.floor(dx * sin + dy * cos + cy);
       if (sx >= 0 && sx < w && sy >= 0 && sy < h) {
         rotMask[rowOff + rx] = mask[sy * w + sx];
       }
     }
   }
 
-  // Row projection (Y axis).
-  const yProfRaw = new Float32Array(rh);
-  let maxY = 0;
-  for (let ry = 0; ry < rh; ry++) {
-    const rowOff = ry * rw;
-    let sum = 0;
-    for (let rx = 0; rx < rw; rx++) sum += rotMask[rowOff + rx];
-    yProfRaw[ry] = sum;
-    if (sum > maxY) maxY = sum;
+  const yProfile = new Float32Array(rh);
+  for (let i = 0; i < rotMask.length; i++) {
+    if (rotMask[i]) yProfile[Math.floor(i / rw)]++;
   }
-
-  const yProf = smooth1D(yProfRaw, 1);
-  const yMinThreshold = Math.max(2, maxY * 0.12);
-  const minRowThickness = Math.max(3, Math.round(Math.min(w, h) * 0.008));
-  const minGapY = params.minGapPx > 0 ? params.minGapPx : Math.max(2, Math.round(Math.min(w, h) * 0.005));
-  const rowBands = findSegments(yProf, yMinThreshold, minRowThickness, minGapY);
-
-  const avgPxM = (Math.abs(grid.pixelSizeX) + Math.abs(grid.pixelSizeY)) / 2 || 1;
-  const trimPx = Math.max(0, params.edgeTrimM / avgPxM);
-
+  const size = Math.min(w, h);
+  const gap = params.minGapPx || Math.max(2, Math.round(size * 0.004));
+  const dense = suggested.canopyPct > 20;
+  const rowBands = bands(yProfile, dense ? 0.4 : 0.145, size, gap, params.uniformSize);
+  const xProfile = new Float32Array(rw);
+  for (const band of rowBands) {
+    for (let y = band.start; y <= band.end; y++) {
+      for (let x = 0; x < rw; x++) xProfile[x] += rotMask[y * rw + x];
+    }
+  }
+  const colBands = bands(xProfile, dense ? 0.51 : 0.26, size, gap, params.uniformSize);
+  const avgPxM = (Math.abs(grid.pixelSizeX) + Math.abs(grid.pixelSizeY)) / 2;
+  const trim = Math.max(0, params.edgeTrimM / avgPxM);
   const rawRects: Array<{ x0: number; y0: number; x1: number; y1: number; bandIdx: number }> = [];
-
-  if (params.mode === "rows") {
-    // Rows mode: one non-overlapping horizontal strip per row band, clipped to active canopy extent.
-    rowBands.forEach((band, bIdx) => {
-      let xMin = rw;
-      let xMax = -1;
-      for (let ry = band.start; ry <= band.end; ry++) {
-        const rowOff = ry * rw;
-        for (let rx = 0; rx < rw; rx++) {
-          if (rotMask[rowOff + rx]) {
-            if (rx < xMin) xMin = rx;
-            if (rx > xMax) xMax = rx;
-          }
+  let missing = 0, weak = 0;
+  const heights = dimensions(rowBands, params.uniformSize);
+  const widths = dimensions(colBands, params.uniformSize);
+  rowBands.forEach((band, bandIdx) => {
+    const row = heights[bandIdx];
+    let columns = widths;
+    if (params.mode === "rows") {
+      const line = new Float32Array(rw);
+      for (let y = band.start; y <= band.end; y++) {
+        for (let x = 0; x < rw; x++) line[x] += rotMask[y * rw + x];
+      }
+      const runs = findSegments(line, Math.max(1, row.size * 0.12), 3, gap);
+      if (!runs.length) return;
+      columns = dimensions([{ start: runs[0].start, end: runs[runs.length - 1].end }], false);
+    }
+    // A strip of weeds may cast a strong projection but lacks the same
+    // alleys as the rest of the trial. Compare cover per pixel in this band.
+    if (params.mode === "plots" && params.uniformSize && columns.length >= 3) {
+      let plants = 0, alleys = 0, plantWidth = 0;
+      const first = columns[0].start, last = columns[columns.length - 1].end;
+      for (const col of columns) plantWidth += span(col);
+      for (let y = band.start; y <= band.end; y++) {
+        let c = 0;
+        for (let x = first; x <= last; x++) {
+          if (x > columns[c].end) c++;
+          if (x < columns[c].start) alleys += rotMask[y * rw + x];
+          else plants += rotMask[y * rw + x];
         }
       }
-      if (xMax <= xMin) return;
-      const x0 = xMin + trimPx;
-      const x1 = xMax + 1 - trimPx;
-      const y0 = band.start + trimPx;
-      const y1 = band.end + 1 - trimPx;
-      if (x1 <= x0 || y1 <= y0) return;
-      rawRects.push({ x0, y0, x1, y1, bandIdx: bIdx });
-    });
-  } else {
-    // Plots mode: inside each row band, detect individual plots separated by alleys (irregular gaps preserved).
-    rowBands.forEach((band, bIdx) => {
-      const xProfRaw = new Float32Array(rw);
-      let maxX = 0;
-      for (let rx = 0; rx < rw; rx++) {
-        let sum = 0;
-        for (let ry = band.start; ry <= band.end; ry++) {
-          sum += rotMask[ry * rw + rx];
-        }
-        xProfRaw[rx] = sum;
-        if (sum > maxX) maxX = sum;
+      const alleyWidth = last - first + 1 - plantWidth;
+      if (alleys / alleyWidth >= 0.85 * plants / plantWidth) return;
+    }
+    for (const col of columns) {
+      let count = 0;
+      for (let y = row.start; y <= row.end; y++) {
+        for (let x = col.start; x <= col.end; x++) count += rotMask[y * rw + x];
       }
-      const xProf = smooth1D(xProfRaw, 1);
-      const xMinThreshold = Math.max(1, maxX * 0.14);
-      const minPlotWidth = Math.max(4, Math.round(Math.min(w, h) * 0.01));
-      const minGapX = params.minGapPx > 0 ? params.minGapPx : Math.max(2, Math.round(Math.min(w, h) * 0.005));
-      const colSegs = findSegments(xProf, xMinThreshold, minPlotWidth, minGapX);
+      const cover = count / (span(row) * span(col));
+      if (cover < 0.025) { missing++; continue; }
+      if (cover < 0.12) weak++;
+      const x0 = col.mid - col.size / 2 + trim, x1 = col.mid + col.size / 2 - trim;
+      const y0 = row.mid - row.size / 2 + trim, y1 = row.mid + row.size / 2 - trim;
+      if (x1 > x0 && y1 > y0) rawRects.push({ x0, y0, x1, y1, bandIdx });
+    }
+  });
 
-      for (const seg of colSegs) {
-        const x0 = seg.start + trimPx;
-        const x1 = seg.end + 1 - trimPx;
-        const y0 = band.start + trimPx;
-        const y1 = band.end + 1 - trimPx;
-        if (x1 <= x0 || y1 <= y0) continue;
-        rawRects.push({ x0, y0, x1, y1, bandIdx: bIdx });
-      }
-    });
-  }
-
-  // Convert rotated pixel rectangles back to mosaic native CRS polygons.
   const toNative = (rx: number, ry: number): Position => {
     const dx = rx + minRX - cx;
     const dy = ry + minRY - cy;
@@ -475,9 +508,9 @@ export function delineateGrid(
     const p2 = toNative(r.x1, r.y0);
     const p3 = toNative(r.x1, r.y1);
     const p4 = toNative(r.x0, r.y1);
-    const wNative = (r.x1 - r.x0) * Math.abs(grid.pixelSizeX);
-    const hNative = (r.y1 - r.y0) * Math.abs(grid.pixelSizeY);
-    const areaM2 = wNative * hNative;
+    const wNative = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const hNative = Math.hypot(p4[0] - p1[0], p4[1] - p1[1]);
+    const areaM2 = Math.abs((r.x1 - r.x0) * (r.y1 - r.y0) * grid.pixelSizeX * grid.pixelSizeY);
     if (areaM2 < params.minAreaM2) return;
     const centerX = (p1[0] + p2[0] + p3[0] + p4[0]) / 4;
     const centerY = (p1[1] + p2[1] + p3[1] + p4[1]) / 4;
@@ -496,7 +529,12 @@ export function delineateGrid(
   });
 
   const boxes = assignFids(unsorted, order.startCorner, order.numbering);
+  const greenFraction = mask.reduce((a, b) => a + b, 0) / Math.max(1, grid.valid.reduce((a, b) => a + b, 0));
+  const sparse = suggested.canopyPct < 3 || greenFraction < 0.025 ||
+    (weak > 0 && weak * 2 >= rawRects.length);
+  const uncertain = weak > 0 || missing > 0 || boxes.length < 2 || (params.mode === "plots" && colBands.length < 2);
   return {
+    warning: sparse ? "sparse" : uncertain ? "uncertain" : null,
     angleDeg,
     mode: params.mode,
     crs,
@@ -505,13 +543,13 @@ export function delineateGrid(
     workingHeight: h,
     usedChm: Boolean(grid.chm && grid.chm.length === w * h),
     hasGeoreference: Boolean(crs.proj4),
+    suggested,
   };
 }
 
 /**
  * Re-assign 1-based FID, row, and col according to the user's chosen start corner
  * (tl, tr, bl, br) and numbering order (standard or serpentine).
- * Works safely even after plots/rows are manually deleted.
  */
 export function assignFids(
   input: DelineatedBox[],
@@ -520,7 +558,6 @@ export function assignFids(
 ): DelineatedBox[] {
   if (!input.length) return [];
 
-  // Group boxes by their existing row band index so irregular rows stay grouped cleanly.
   const groups = new Map<number, DelineatedBox[]>();
   for (const box of input) {
     const bucket = groups.get(box.row) ?? [];
@@ -528,15 +565,17 @@ export function assignFids(
     groups.set(box.row, bucket);
   }
 
-  // Sort rows from north→south (descending Y) or south→north (ascending Y).
   const startTop = startCorner === "tl" || startCorner === "tr";
   const startLeft = startCorner === "tl" || startCorner === "bl";
 
+  const vertical = input.every(b => groups.get(b.row)?.length === 1)
+    && Math.abs(input[0].ringNative[1][1] - input[0].ringNative[0][1]) >
+       Math.abs(input[0].ringNative[1][0] - input[0].ringNative[0][0]);
   const rowEntries = [...groups.entries()].map(([rowId, items]) => {
     const meanY = items.reduce((s, b) => s + b.centerNative[1], 0) / items.length;
-    return { rowId, meanY, items };
+    return { rowId, meanY, x: items[0].centerNative[0], items };
   });
-  rowEntries.sort((a, b) => (startTop ? b.meanY - a.meanY : a.meanY - b.meanY));
+  rowEntries.sort((a, b) => vertical ? (startLeft ? a.x - b.x : b.x - a.x) : (startTop ? b.meanY - a.meanY : a.meanY - b.meanY));
 
   const out: DelineatedBox[] = [];
   let fid = 1;

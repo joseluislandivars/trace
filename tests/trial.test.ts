@@ -1,0 +1,89 @@
+import { describe, expect, it } from "vitest";
+import { maskOutsideArea } from "@/lib/area-mask";
+import { crsFromParts } from "@/lib/crs";
+import { parseFieldBook } from "@/lib/csv";
+import { DEFAULT_PARAMS, delineateGrid, type WorkingGrid } from "@/lib/delineate";
+import { exportFieldBookCsvText, exportGeoJsonText, exportShapefileZip } from "@/lib/export";
+import JSZip from "jszip";
+
+const crs = crsFromParts(32614, null, "m");
+const soil = [143, 115, 83], leaf = [45, 146, 33];
+function field(isPlant: (x: number, y: number) => boolean, degrees = 0): WorkingGrid {
+  const width = 400, height = 400;
+  const rgb = new Uint8Array(width * height * 3);
+  const a = degrees * Math.PI / 180;
+  for (let i = 0; i < width * height; i++) {
+    const x = i % width - 200, y = Math.floor(i / width) - 200;
+    const green = isPlant(x * Math.cos(a) + y * Math.sin(a), y * Math.cos(a) - x * Math.sin(a));
+    rgb.set(green ? leaf : soil, 3 * i);
+  }
+  return { width, height, rgb, valid: new Uint8Array(width * height).fill(1),
+    originX: 500000, originY: 3400000, pixelSizeX: 0.05, pixelSizeY: 0.05 };
+}
+const planted = (x: number, y: number) => Math.abs(x) < 132 && Math.abs(y) < 126 &&
+  Math.abs(x - Math.round(x / 55) * 55) < 20 && Math.abs(y - Math.round(y / 90) * 90) < 34;
+
+describe("trial delineation", () => {
+  it.each([-12.7, 24, -35])("recovers separated plots rotated by %s degrees", angle => {
+    const result = delineateGrid(field(planted, angle), DEFAULT_PARAMS, crs);
+    expect(result.angleDeg).toBeCloseTo(angle, 0);
+    expect(result.boxes).toHaveLength(15);
+    expect(result.warning).toBeNull();
+    expect(result.boxes[0].widthM).toBeLessThan(2.5);
+  });
+  it("omits an empty location and flags the incomplete grid", () => {
+    const g = field((x, y) => planted(x, y) && (Math.abs(x) > 22 || Math.abs(y) > 36));
+    const result = delineateGrid(g, DEFAULT_PARAMS, crs);
+    expect(result.boxes).toHaveLength(14);
+    expect(result.warning).toBe("uncertain");
+  });
+  it("flags isolated seedlings without inventing a trial", () => {
+    const g = field((x,y) => x % 16 === 0 && y % 16 === 0);
+    expect(delineateGrid(g, DEFAULT_PARAMS, crs)).toMatchObject({ warning: "sparse", boxes: [] });
+  });
+  it("preserves visible short plants with a low or partially missing CHM", () => {
+    const g = field(planted);
+    g.chm = Float32Array.from(g.valid, (_, i) => i % 3 ? 0.04 : NaN);
+    const result = delineateGrid(g, DEFAULT_PARAMS, crs);
+    expect(result.suggested?.minHeightM).toBe(0);
+    expect(result.boxes).toHaveLength(15);
+  });
+  it("orders vertical rows from the chosen side", () => {
+    const g = field((x,y) => Math.abs(y) < 170 && Math.abs(x) < 125 && Math.abs(x - Math.round(x / 55) * 55) < 9);
+    const result = delineateGrid(g, { ...DEFAULT_PARAMS, mode: "rows" }, crs, {startCorner:"tr",numbering:"standard"});
+    expect(result.boxes).toHaveLength(5);
+    expect(result.boxes[0].centerNative[0]).toBeGreaterThan(result.boxes[4].centerNative[0]);
+  });
+  it("masks the corners of a rotated selection while respecting nodata", () => {
+    const valid = new Uint8Array(25).fill(1);
+    valid[12] = 0;
+    maskOutsideArea(valid, 5, {a:1,b:0,c:0,d:0,e:-1,f:5}, [[0,2.5],[2.5,5],[5,2.5],[2.5,0]]);
+    expect(valid[0]).toBe(0);
+    expect(valid[24]).toBe(0);
+    expect(valid[12]).toBe(0);
+    expect(valid[11]).toBe(1);
+    expect(valid[13]).toBe(1);
+  });
+});
+
+describe("field book and exports", () => {
+  it.each(["name\na", "fid\n1a", "fid\n1\n01", "fid\n-3", "fid,name\n2,\"unclosed"])("rejects ambiguous joins", csv => {
+    expect(() => parseFieldBook(csv)).toThrow();
+  });
+  it("keeps the generated row and col, including when a template is reimported", () => {
+    expect(parseFieldBook('fid,row,col,name\n1,7,9,"Á, B"').byFid.get(1)).toEqual({fid:"1", name:"Á, B"});
+  });
+  it("exports WGS84, native coordinates, joined UTF-8 values and indexed shapes", async () => {
+    const { boxes } = delineateGrid(field(planted), DEFAULT_PARAMS, crs);
+    boxes[0].extra = {name: "Málaga, 1"};
+    expect(parseFieldBook(exportFieldBookCsvText(boxes)).byFid.get(1)?.name).toBe("Málaga, 1");
+    const native = JSON.parse(exportGeoJsonText(boxes, crs, "utm"));
+    expect(native.features[0].geometry.coordinates[0][0]).toEqual(boxes[0].ringNative[0]);
+    const geo = JSON.parse(exportGeoJsonText(boxes, crs, "epsg4326"));
+    expect(geo.features[0].geometry.coordinates[0][0][0]).toBeCloseTo(-99, 2);
+    const zip = await JSZip.loadAsync(await (await exportShapefileZip(boxes, crs, "utm")).arrayBuffer());
+    expect(Object.keys(zip.files)).toHaveLength(5);
+    expect(await zip.file("trace_boundaries.dbf")!.async("text")).toContain("Málaga, 1");
+    expect((await zip.file("trace_boundaries.shx")!.async("uint8array")).length).toBe(100 + 8 * boxes.length);
+  });
+});

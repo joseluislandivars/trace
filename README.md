@@ -1,31 +1,87 @@
 # Trace
 
-Delineate non-overlapping research plot and crop row boundaries from a local UAV RGB orthomosaic (with an optional Canopy Height Model). All processing runs locally in your browser — files never leave your computer.
+Trace draws rectangular plot boundaries or parallel crop rows from a drone RGB orthomosaic. Mark the trial once, review the numbered outlines, then take the boundaries into [Parcel](https://github.com/joseluislandivars/parcel) or [Plot](https://github.com/joseluislandivars/plot). The interface supports English, Spanish and Portuguese.
 
-Part of the **Field tools** suite (**Nadir**, **FieldYield**, **Parcel**, **Plot**, **Trace**) with full **English**, **Spanish**, and **Portuguese** support.
-
-## Features
-
-- **Plots (with alleys)**: Detects distinct rectangular plots separated by bare soil/alley spacing on all sides, preserving irregular row and column gaps (alfalfa, cotton, corn, rice, breeding trials).
-- **Rows (spaced strips)**: Detects non-overlapping parallel crop row strips separated by inter-row spacing.
-- **Mosaic-first + optional CHM**: Uses ExG adaptive Otsu thresholding directly on the RGB orthomosaic. Add an optional CHM (even with a different origin or GSD) to suppress flat alley weeds and tighten separation.
-- **Georeferencing-safe**: Computes orientation and spacing in pixel space first, then maps polygons back to your mosaic's embedded CRS. If two flight dates don't line up, run **Parcel** on each mosaic to align their boundaries.
-- **Flexible FID numbering**: Pick where **FID 1** starts (`Top-Left`, `Top-Right`, `Bottom-Left`, `Bottom-Right`) and choose **Standard** or **Serpentine** ordering. Click any polygon on the map to inspect or delete it; FIDs renumber automatically.
-- **Field-book CSV join**: Optionally upload a CSV containing `fid` plus any extra columns (`name`, `genotype`, `variety`, `treatment`, etc.). `fid = 1` in your CSV matches wherever you set **FID 1** to start on the boundaries. A sample template is included in `public/sample/fieldbook_sample.csv`.
-- **Exports**:
-  - **GeoJSON** (`EPSG:4326` / `CRS84` by default, or **Projected UTM**)
-  - **Shapefile ZIP** (`.shp`, `.shx`, `.dbf`, `.prj`, `.cpg`)
-  - **Field-book CSV** pre-populated with `fid`, `row`, `col`, and any matched columns
+[Watch the 44-second walkthrough](https://joseluislandivars.github.io/field-tools/#watch-trace) · [Explore Field Tools](https://joseluislandivars.github.io/field-tools/)
 
 ## Run locally
 
-Extract the ZIP first.
+[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/archive/refs/heads/main.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
 
-- **Windows**: Double-click `Start.cmd`.
-- **macOS**: Right-click the extracted folder in Finder, choose **Open in Terminal**, and run:
+- On Windows, double-click `Start.cmd`.
+- On macOS, open Terminal in the extracted folder and run `bash start.sh`.
 
-```bash
-bash start.sh
-```
+Keep the terminal open. If the browser does not open, visit the local address printed in the terminal, usually `http://127.0.0.1:4722`. Press Ctrl+C to stop.
 
-The first launch requires internet to install Node packages (and portable Node.js 24 if not already installed). Keep the terminal window open and press `Ctrl+C` to stop.
+Trace reads files in your browser. The satellite basemap requests tiles from Esri for the visible area. To work without basemap requests, choose **Map style → None** before opening a file.
+
+## Map a trial
+
+1. Choose a north-up RGB GeoTIFF in a supported projected coordinate system in metres, such as WGS 84 UTM. Bands 1–3 must be red, green and blue. A georeferenced single-band canopy height model (CHM) in metres is optional.
+2. Choose **Plots** for separate rectangles or **Rows** for continuous parallel strips. If the trial is tilted, drag with the right mouse button to line up the alleys on screen.
+3. Click **Select area** and drag around the trial, leaving out border rows, weeds and neighbouring blocks. Leave a little bare ground around the outside plants. If the image already contains just the trial, you can skip this step.
+4. Choose the starting corner and numbering order. **Serpentine** reverses direction on alternate rows. Click **Delineate**.
+5. Check the plot count, alignment and numbering against the field plan. Select an outline to inspect or delete it. Deletion renumbers the remaining plots and reapplies field-book matches. Redraw the area and run again if the trial includes extra strips.
+6. Export GeoJSON or a shapefile ZIP for boundaries. The default is WGS 84 longitude and latitude. Choose **Advanced → Output CRS → Mosaic CRS** to keep the source coordinates. CSV exports attributes only. To align the same boundaries with later flights, use Parcel.
+
+**Try a small example.** Open [mosaic.tif](public/sample/mosaic.tif) and optionally [height.tif](public/sample/height.tif) from the extracted folder. With default settings the simulated example gives 12 plots, or 3 strips in Rows mode. The [sample field book](public/sample/fieldbook_sample.csv) labels the first six plots.
+
+**Field books.** Use a unique positive integer `fid` for each record. Trace joins by number, so confirm the starting corner and order before interpreting labels. It generates `fid`, `row` and `col` in traversal order and keeps other matched columns. Shapefiles shorten field names to 10 characters and text to 254 UTF-8 bytes. Use GeoJSON for longer attributes.
+
+## How Trace finds boundaries
+
+Trace works on a sampled grid up to 1,100 pixels on the long side of the search window. It masks pixels outside the rotated selection, skips missing data and maps results back through the raster window. The preview and analysis can use different overview levels.
+
+- **Vegetation.** Trace computes normalized excess green and applies Otsu thresholding with a sensitivity multiplier. In automatic mode it also uses the Canopeo colour tests from Plot. Lower multipliers admit more pixels. Manual mode uses the excess-green test without the extra colour gate.
+- **Height.** Trace samples the CHM on the RGB grid. Automatic mode disables the height cutoff when the sampled 90th percentile is below 12 cm. Missing heights fall back to colour. Different resolutions can be used if the imagery is aligned.
+- **Layout.** Trace searches for the orientation that concentrates vegetation in perpendicular profiles, then identifies bands separated by gaps. It checks vegetation inside each candidate and compares plot cover with alley cover. Uniform sizing uses median dimensions limited by the closest spacing. Disable it for variable band widths. Edge trim moves each side inward.
+- **Sparse cover.** A message suggests waiting for another flight if estimated cover is below 3%, less than 2.5% survives the mask, or at least half of candidate rectangles have less than 12% cover. These are local screening rules. Shadows, crop colour, missing plants and height settings can also reduce the signal. The warning cannot establish crop age.
+
+Trace estimates canopy-based outlines. It cannot infer the intended treatment layout or surveyed plot dimensions. Border plants may look identical to trial plants. Closed alleys, irregular planting, narrow or curving rows, and sparse emergence can lead to merged or missing boundaries. Check the map before using exported areas or assigning treatments.
+
+## Sample checks
+
+These are development comparisons on two flights used while tuning Trace. They do not establish accuracy on other trials. Reference polygons were used for comparison only. Each prediction was paired with at most one reference by maximizing total intersection over union (IoU), the overlap area divided by the combined area.
+
+| RGB input | Automatic result | Median IoU | Median centre separation |
+| --- | --- | ---: | ---: |
+| Alfalfa, 9 January 2024, full mosaic | 36 of 36 reference plots | 0.883 | 14 cm |
+| PHENOWEX, 13 March 2025, trial selected | 80 of 80 reference plots | 0.844 | 10 cm |
+
+All listed pairs exceeded 0.50 IoU. Three rectangles around the alfalfa trial each returned 36 plots. The full Cyprus image also contained 16 planted border strips. Trace outlined 96 strips before selecting the trial. The alfalfa data are local and are not distributed.
+
+For development use `npm ci`, `npm test`, `npm run lint` and `npm run build`. With the production server running, install Chromium with `npx playwright install chromium` and run `npm run test:sample`. Set `TRACE_URL` if the launcher chose another port.
+
+## Credits
+
+Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not affiliated with or endorsed by Texas A&M AgriLife Research. [MIT license](LICENSE).
+
+## Research and sources
+
+### Papers and books
+
+- Woebbecke, D. M., Meyer, G. E., Von Bargen, K., & Mortensen, D. A. (1995). [Color indices for weed identification under various soil, residue, and lighting conditions](https://doi.org/10.13031/2013.27838). *Transactions of the ASAE*, 38(1), 259–269.
+
+  Trace uses the normalized 2g − r − b index to distinguish green vegetation from the background. The plot geometry and filtering rules are local to Trace.
+
+- Otsu, N. (1979). [A threshold selection method from gray-level histograms](https://doi.org/10.1109/TSMC.1979.4310076). *IEEE Transactions on Systems, Man, and Cybernetics*, 9(1), 62–66.
+
+  Trace maximizes between-class variance on the excess-green histogram of valid pixels. The 128 bins, floor and sensitivity adjustment are implementation choices.
+
+- Patrignani, A., & Ochsner, T. E. (2015). [Canopeo: A powerful new tool for measuring fractional green canopy cover](https://doi.org/10.2134/agronj15.0150). *Agronomy Journal*, 107(6), 2312–2320.
+
+  Trace adapts the RGB ratios and absolute excess-green test for its automatic mask. It shares Plot’s cutoffs of 0.95, 0.95 and 20 on an 8-bit scale. The paper evaluates canopy cover. Trace’s boundary detection and next-flight suggestion are separate local methods.
+
+### Data and software
+
+- Sajjad, N., Kamilaris, A., Pallides, A., & Padubidri, C. (2026). [UAV-LiDAR Dataset for High-Throughput Phenotyping of Triticale and Durum Wheat Genotypes in Athalassa, Cyprus (2024–2025)](https://doi.org/10.5281/zenodo.23529043). *Zenodo*, record 23529043. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+  The preview and video use cropped and rotated views of the March 13 orthomosaic with new Trace overlays. The 80 source polygons were converted to WGS 84 for comparison. An additional height test used the resampled surface minus terrain, with negative values clamped to zero and nodata preserved. The seedling example is simulated.
+
+- Landivar Scott, J. L. (2026). [Plot](https://github.com/joseluislandivars/plot/tree/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83). *GitHub*, v1.0.0, [MIT](https://github.com/joseluislandivars/plot/blob/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83/LICENSE).
+
+  Trace adapts Plot’s raster reading, colour classification and interface controls. The two bundled simulated TIFFs come from Plot’s 12-plot sample, unchanged.
+
+## How to cite
+
+Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace) (v1.0.0). Software. See [CITATION.cff](CITATION.cff).

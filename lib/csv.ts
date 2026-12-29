@@ -50,6 +50,7 @@ export function parseCsv(text: string): string[][] {
       cell += ch;
     }
   }
+  if (inQuotes) throw new Error("Invalid CSV");
   row.push(cell);
   if (row.some((v) => v.trim() !== "")) rows.push(row);
   return rows;
@@ -57,12 +58,11 @@ export function parseCsv(text: string): string[][] {
 
 export function parseFieldBook(text: string): ParsedFieldBook {
   const grid = parseCsv(text);
-  if (!grid.length) {
-    return { headers: [], fidKey: null, byFid: new Map(), rowCount: 0 };
-  }
+  if (grid.length < 2) throw new Error("Empty CSV");
   const headers = grid[0].map((h) => h.trim());
   const fidIndex = headers.findIndex((h) => h.toLowerCase() === "fid");
-  const fidKey = fidIndex >= 0 ? headers[fidIndex] : null;
+  if (fidIndex < 0 || headers.some(h => !h) || new Set(headers.map(h => h.toLowerCase())).size !== headers.length) throw new Error("Invalid headers");
+  const fidKey = headers[fidIndex];
   const byFid = new Map<number, FieldBookRow>();
 
   for (let r = 1; r < grid.length; r++) {
@@ -70,14 +70,15 @@ export function parseFieldBook(text: string): ParsedFieldBook {
     const obj: FieldBookRow = {};
     for (let c = 0; c < headers.length; c++) {
       const key = headers[c];
-      if (!key) continue;
-      obj[key] = (line[c] ?? "").trim();
+      if (["row", "col"].includes(key.toLowerCase())) continue;
+      obj[key] = line[c] ?? "";
     }
-    const rawFid = fidIndex >= 0 ? (line[fidIndex] ?? "").trim() : String(r);
-    const fidNum = Number.parseInt(rawFid, 10);
-    if (Number.isFinite(fidNum) && fidNum > 0) {
-      byFid.set(fidNum, obj);
+    const rawFid = (line[fidIndex] ?? "").trim();
+    const fidNum = Number(rawFid);
+    if (!/^\d+$/.test(rawFid) || !Number.isSafeInteger(fidNum) || fidNum < 1 || byFid.has(fidNum) || line.length > headers.length) {
+      throw new Error("Invalid field book");
     }
+    byFid.set(fidNum, obj);
   }
 
   return { headers, fidKey, byFid, rowCount: byFid.size };

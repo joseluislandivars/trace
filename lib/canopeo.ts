@@ -2,6 +2,10 @@ export const CANOPEO_TH1 = 0.95;
 export const CANOPEO_TH2 = 0.95;
 export const CANOPEO_TH3 = 20;
 
+export function isGreen(r: number, g: number, b: number) {
+  return r < CANOPEO_TH1 * g && b < CANOPEO_TH2 * g && 2 * g - r - b > CANOPEO_TH3;
+}
+
 export type RgbPlanes = [ArrayLike<number>, ArrayLike<number>, ArrayLike<number>];
 
 /** Scale RGB to 0–255 digital numbers so the Canopeo thresholds stay valid. */
@@ -75,10 +79,7 @@ export function canopeoMask(rgb: RgbPlanes, valid: Uint8Array) {
     const r = red[i] * scale;
     const g = green[i] * scale;
     const b = blue[i] * scale;
-    const i1 = r / g;
-    const i2 = b / g;
-    const i3 = 2 * g - r - b;
-    if (i1 < CANOPEO_TH1 && i2 < CANOPEO_TH2 && i3 > CANOPEO_TH3) mask[i] = 1;
+    if (isGreen(r, g, b)) mask[i] = 1;
   }
   return mask;
 }

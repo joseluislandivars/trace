@@ -40,7 +40,7 @@ export function exportGeoJsonText(boxes: DelineatedBox[], sourceCrs: Crs, target
       },
       geometry: {
         type: "Polygon",
-        coordinates: [transformRing(box.ringNative, sourceCrs, target)],
+        coordinates: [[...transformRing(box.ringNative, sourceCrs, target)].reverse()],
       },
     })),
   };
@@ -233,12 +233,13 @@ function writeDbf(boxes: DelineatedBox[]): Uint8Array {
       else if (f.sourceKey === "row") raw = String(b.row);
       else if (f.sourceKey === "col") raw = String(b.col);
       else raw = b.extra[f.sourceKey] == null ? "" : String(b.extra[f.sourceKey]);
-      const encoded = encoder.encode(raw).slice(0, f.width);
+      const encoded = new Uint8Array(f.width);
+      const { written } = encoder.encodeInto(raw, encoded);
       buf.fill(0x20, rOff, rOff + f.width);
       if (f.type === "N") {
-        buf.set(encoded, rOff + f.width - encoded.length);
+        buf.set(encoded.subarray(0, written), rOff + f.width - written);
       } else {
-        buf.set(encoded, rOff);
+        buf.set(encoded.subarray(0, written), rOff);
       }
       rOff += f.width;
     }

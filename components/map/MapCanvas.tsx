@@ -1,10 +1,12 @@
 "use client";
 
 import "maplibre-gl/dist/maplibre-gl.css";
-import { LngLatBounds, Map, ScaleControl, type GeoJSONSource, type ImageSource } from "maplibre-gl";
-import { useEffect, useRef } from "react";
+import { setWorkerUrl, LngLatBounds, Map, ScaleControl, type ImageSource } from "maplibre-gl";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BASEMAPS, type BasemapId } from "@/components/map/basemaps";
 import type { Position } from "@/lib/geometry";
+
+setWorkerUrl("/maplibre-gl-worker.mjs");
 
 export type MapOverlayImage = {
   url: string;
@@ -38,19 +40,139 @@ type Props = {
   showLabels: boolean;
   fitKey: number;
   zoom: { dir: 1 | -1; n: number } | null;
+  drawMode: boolean;
+  areaCorners: Position[] | null;
+  onAoiChange: (bounds: Position[] | null) => void;
   onSelect: (key: string | null) => void;
 };
 
-const EMPTY_FC: MapFeatureCollection = { type: "FeatureCollection", features: [] };
+type ProjectedPoly = {
+  key: string;
+  label: string;
+  selected: boolean;
+  points: string;
+  cx: number;
+  cy: number;
+  room: number;
+};
 
-export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey, zoom, onSelect }: Props) {
+type ProjectedRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+function polygonCenter(ring: Position[]): Position {
+  const pts = ring.length > 1 ? ring.slice(0, -1) : ring;
+  if (!pts.length) return [0, 0];
+  let sx = 0;
+  let sy = 0;
+  for (const [x, y] of pts) {
+    sx += x;
+    sy += y;
+  }
+  return [sx / pts.length, sy / pts.length];
+}
+
+export function MapCanvas({
+  metric,
+  basemap,
+  image,
+  features,
+  showLabels,
+  fitKey,
+  zoom,
+  drawMode,
+  areaCorners,
+  onAoiChange,
+  onSelect,
+}: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<Map | null>(null);
   const scaleRef = useRef<ScaleControl | null>(null);
-  const onSelectRef = useRef(onSelect);
-  useEffect(() => {
-    onSelectRef.current = onSelect;
-  }, [onSelect]);
+  const prevBasemapRef = useRef<BasemapId>(basemap);
+
+  const imageRef = useRef<MapOverlayImage | null>(image);
+  const featuresRef = useRef<MapFeatureCollection>(features);
+  const aoiRef = useRef<Position[] | null>(areaCorners);
+
+  useEffect(() => { imageRef.current = image; }, [image]);
+  useEffect(() => { featuresRef.current = features; }, [features]);
+  useEffect(() => { aoiRef.current = areaCorners; }, [areaCorners]);
+
+  // Projected SVG overlay state (always renders reliably above the mosaic, independent of MapLibre WebGL/glyphs).
+  const [projPolys, setProjPolys] = useState<ProjectedPoly[]>([]);
+  const [projAoi, setProjAoi] = useState<string | null>(null);
+
+  // Live screen-space rectangle while user drags in Select area mode.
+  const dragStartPx = useRef<{ x: number; y: number } | null>(null);
+  const [dragRect, setDragRect] = useState<ProjectedRect | null>(null);
+
+  const syncMosaic = useCallback((map: Map) => {
+    try {
+      const img = imageRef.current;
+      const src = map.getSource("trace-mosaic") as ImageSource | undefined;
+      if (!img) {
+        if (map.getLayer("trace-mosaic-layer")) map.removeLayer("trace-mosaic-layer");
+        if (src) map.removeSource("trace-mosaic");
+        return;
+      }
+      if (src) {
+        src.updateImage({ url: img.url, coordinates: img.coordinates });
+      } else {
+        map.addSource("trace-mosaic", {
+          type: "image",
+          url: img.url,
+          coordinates: img.coordinates,
+        });
+        map.addLayer({
+          id: "trace-mosaic-layer",
+          type: "raster",
+          source: "trace-mosaic",
+          paint: { "raster-opacity": 1, "raster-fade-duration": 0 },
+        });
+      }
+    } catch {
+      // Style may still be initializing; load/style.load will retry.
+    }
+  }, []);
+
+  const reproject = useCallback(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const aoi = aoiRef.current;
+    setProjAoi(aoi?.map(point => {
+      const p = map.project(point);
+      return `${p.x},${p.y}`;
+    }).join(" ") ?? null);
+
+    const feats = featuresRef.current.features;
+    if (!feats.length) {
+      setProjPolys([]);
+      return;
+    }
+    const next: ProjectedPoly[] = feats.map((f) => {
+      const ring = f.geometry.coordinates[0];
+      const pts = ring.map((pt) => {
+        const sp = map.project([pt[0], pt[1]]);
+        return `${sp.x.toFixed(1)},${sp.y.toFixed(1)}`;
+      });
+      const c = polygonCenter(ring);
+      const cp = map.project([c[0], c[1]]);
+      return {
+        key: f.properties.key,
+        label: f.properties.label,
+        selected: f.properties.selected === 1,
+        points: pts.join(" "),
+        room: Math.min(...ring.slice(0, 2).map((p, i) => map.project(p).dist(map.project(ring[i + 1])))),
+        cx: cp.x,
+        cy: cp.y,
+      };
+    });
+    setProjPolys(next);
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -60,6 +182,9 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
       style: BASEMAPS[basemap],
       center: [-97.5611, 27.7786],
       zoom: 2,
+      bearingSnap: 0,
+      pitchWithRotate: false,
+      maxPitch: 0,
       attributionControl: { compact: true },
     });
     const scale = new ScaleControl({ maxWidth: 120, unit: metric ? "metric" : "imperial" });
@@ -67,77 +192,15 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
     scaleRef.current = scale;
     mapRef.current = map;
 
-    const addLayers = () => {
-      if (!map.getSource("trace-mosaic") && image) {
-        map.addSource("trace-mosaic", {
-          type: "image",
-          url: image.url,
-          coordinates: image.coordinates,
-        });
-        map.addLayer({
-          id: "trace-mosaic-layer",
-          type: "raster",
-          source: "trace-mosaic",
-          paint: { "raster-opacity": 1, "raster-fade-duration": 0 },
-        });
-      }
-      if (!map.getSource("trace-boxes")) {
-        map.addSource("trace-boxes", { type: "geojson", data: features });
-        map.addLayer({
-          id: "trace-boxes-fill",
-          type: "fill",
-          source: "trace-boxes",
-          paint: {
-            "fill-color": ["case", ["==", ["get", "selected"], 1], "#0071e3", "#0f766e"],
-            "fill-opacity": ["case", ["==", ["get", "selected"], 1], 0.28, 0.14],
-          },
-        });
-        map.addLayer({
-          id: "trace-boxes-line",
-          type: "line",
-          source: "trace-boxes",
-          paint: {
-            "line-color": ["case", ["==", ["get", "selected"], 1], "#0071e3", "#14b8a6"],
-            "line-width": ["case", ["==", ["get", "selected"], 1], 2.5, 1.75],
-          },
-        });
-        map.addLayer({
-          id: "trace-boxes-label",
-          type: "symbol",
-          source: "trace-boxes",
-          layout: {
-            "text-field": ["get", "label"],
-            "text-size": 11,
-            "text-allow-overlap": false,
-            visibility: showLabels ? "visible" : "none",
-          },
-          paint: {
-            "text-color": "#ffffff",
-            "text-halo-color": "rgba(15, 23, 42, 0.85)",
-            "text-halo-width": 1.4,
-          },
-        });
-      }
+    const onReady = () => {
+      syncMosaic(map);
+      reproject();
     };
-
-    map.on("load", addLayers);
-    map.on("style.load", addLayers);
-    map.on("click", (e) => {
-      if (!map.getLayer("trace-boxes-fill")) return;
-      const hits = map.queryRenderedFeatures(e.point, { layers: ["trace-boxes-fill"] });
-      if (hits.length) {
-        const key = hits[0].properties?.key;
-        onSelectRef.current(typeof key === "string" ? key : null);
-      } else {
-        onSelectRef.current(null);
-      }
-    });
-    map.on("mouseenter", "trace-boxes-fill", () => {
-      map.getCanvas().style.cursor = "pointer";
-    });
-    map.on("mouseleave", "trace-boxes-fill", () => {
-      map.getCanvas().style.cursor = "";
-    });
+    map.on("load", onReady);
+    map.on("style.load", onReady);
+    map.on("move", reproject);
+    map.on("zoom", reproject);
+    map.on("resize", reproject);
 
     return () => {
       map.remove();
@@ -149,7 +212,8 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || prevBasemapRef.current === basemap) return;
+    prevBasemapRef.current = basemap;
     map.setStyle(BASEMAPS[basemap]);
   }, [basemap]);
 
@@ -159,65 +223,164 @@ export function MapCanvas({ metric, basemap, image, features, showLabels, fitKey
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
-    if (!zoom) return;
+    if (!map || !zoom) return;
     if (zoom.dir === 1) map.zoomIn({ duration: 200 });
     else map.zoomOut({ duration: 200 });
   }, [zoom]);
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || !map.isStyleLoaded()) return;
-    const src = map.getSource("trace-mosaic") as ImageSource | undefined;
-    if (!image) {
-      if (map.getLayer("trace-mosaic-layer")) map.removeLayer("trace-mosaic-layer");
-      if (src) map.removeSource("trace-mosaic");
-      return;
-    }
-    if (src) {
-      src.updateImage({ url: image.url, coordinates: image.coordinates });
-    } else {
-      const before = map.getLayer("trace-boxes-fill") ? "trace-boxes-fill" : undefined;
-      map.addSource("trace-mosaic", { type: "image", url: image.url, coordinates: image.coordinates });
-      map.addLayer(
-        {
-          id: "trace-mosaic-layer",
-          type: "raster",
-          source: "trace-mosaic",
-          paint: { "raster-opacity": 1, "raster-fade-duration": 0 },
-        },
-        before,
-      );
-    }
-  }, [image]);
-
-  useEffect(() => {
-    const map = mapRef.current;
     if (!map) return;
-    const src = map.getSource("trace-boxes") as GeoJSONSource | undefined;
-    if (src) src.setData(features ?? EMPTY_FC);
-  }, [features]);
+    syncMosaic(map);
+    reproject();
+  }, [image, syncMosaic, reproject]);
 
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !map.getLayer("trace-boxes-label")) return;
-    map.setLayoutProperty("trace-boxes-label", "visibility", showLabels ? "visible" : "none");
-  }, [showLabels]);
+    reproject();
+  }, [features, areaCorners, reproject]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !fitKey) return;
     const pts: Position[] = [];
-    if (image) pts.push(...image.coordinates);
+    if (image && !features.features.length) pts.push(...image.coordinates);
     for (const f of features.features) {
       pts.push(...f.geometry.coordinates[0]);
     }
     if (!pts.length) return;
     const bounds = new LngLatBounds(pts[0], pts[0]);
     for (const p of pts) bounds.extend(p);
-    map.fitBounds(bounds, { padding: { top: 48, right: 500, bottom: 72, left: 48 }, duration: 400, maxZoom: 21 });
+    const mobile = window.innerWidth < 768;
+    const sheet = document.querySelector(".sheet-frame")?.getBoundingClientRect();
+    const padding = mobile
+      ? { top: 72, right: 18, bottom: Math.min(window.innerHeight - 95, window.innerHeight - (sheet?.top ?? 0) + 85), left: 18 }
+      : { top: 64, right: 514, bottom: 74, left: 74 };
+    map.fitBounds(bounds, { bearing: features.features.length ? map.getBearing() : 0, padding, duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 350, maxZoom: 22 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
 
-  return <div ref={containerRef} className="map-root h-full w-full" />;
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drawMode || e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    dragStartPx.current = { x, y };
+    setDragRect({ left: x, top: y, width: 0, height: 0 });
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drawMode || !dragStartPx.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const start = dragStartPx.current;
+    setDragRect({
+      left: Math.min(start.x, x),
+      top: Math.min(start.y, y),
+      width: Math.abs(x - start.x),
+      height: Math.abs(y - start.y),
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!drawMode || !dragStartPx.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    const start = dragStartPx.current;
+    dragStartPx.current = null;
+    setDragRect(null);
+
+    const map = mapRef.current;
+    if (!map || Math.abs(x - start.x) < 6 || Math.abs(y - start.y) < 6) return;
+    const left = Math.min(start.x, x), right = Math.max(start.x, x);
+    const top = Math.min(start.y, y), bottom = Math.max(start.y, y);
+    onAoiChange([[left, top], [right, top], [right, bottom], [left, bottom]]
+      .map(([px, py]) => map.unproject([px, py]).toArray()));
+  };
+
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="map-root h-full w-full" />
+
+      {/* Always-visible SVG overlay for AOI box & delineated plot/row boundaries */}
+      <svg className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible">
+        {projAoi ? (
+          <polygon
+            points={projAoi}
+            fill="rgba(0, 113, 227, 0.08)"
+            stroke="#0071e3"
+            strokeWidth={2}
+            strokeDasharray="6 4"
+          />
+        ) : null}
+
+        {projPolys.map((p) => (
+          <polygon
+            key={p.key}
+            points={p.points}
+            fill={p.selected ? "rgba(0, 113, 227, 0.28)" : "rgba(250, 204, 21, 0.16)"}
+            stroke={p.selected ? "#0071e3" : "#facc15"}
+            strokeWidth={p.selected ? 2.5 : 2}
+            className="pointer-events-auto cursor-pointer"
+            role="button"
+            aria-label={p.room > p.label.length * 6 + 10 || p.selected ? p.label : p.label.split(" · ")[0]}
+            tabIndex={0}
+            aria-pressed={p.selected}
+            onKeyDown={e => {
+              if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(p.key); }
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(p.key);
+            }}
+          />
+        ))}
+      </svg>
+
+      {/* Crisp FID labels */}
+      {showLabels && projPolys.length > 0 ? (
+        <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+          {projPolys.filter(p => p.selected || p.room >= 14).map((p) => (
+            <div
+              key={p.key}
+              className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full px-1 py-0.5 text-[10px] font-semibold leading-none text-white shadow-sm whitespace-nowrap"
+              style={{
+                left: p.cx,
+                top: p.cy,
+                backgroundColor: p.selected ? "#0071e3" : "rgba(15, 23, 42, 0.8)",
+              }}
+            >
+              {p.room > p.label.length * 6 + 10 || p.selected ? p.label : p.label.split(" · ")[0]}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {/* Screen-space drag layer when Select area is active */}
+      {drawMode ? (
+        <div
+          className="absolute inset-0 z-20 cursor-crosshair select-none touch-none"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={() => { dragStartPx.current = null; setDragRect(null); }}
+        >
+          {dragRect ? (
+            <div
+              className="pointer-events-none absolute border-2 border-dashed border-[#0071e3] bg-[#0071e3]/15"
+              style={{
+                left: dragRect.left,
+                top: dragRect.top,
+                width: dragRect.width,
+                height: dragRect.height,
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
 }
