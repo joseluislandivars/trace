@@ -5,9 +5,9 @@ import { buildFieldBookTemplate } from "@/lib/csv";
 import type { DelineatedBox } from "@/lib/delineate";
 import type { Position } from "@/lib/geometry";
 
-export type ExportCrs = "epsg4326" | "utm";
+export type ExportCrs = "auto" | "epsg4326" | "utm";
 
-function transformRing(ring: Position[], sourceCrs: Crs, target: ExportCrs): Position[] {
+function transformRing(ring: Position[], sourceCrs: Crs, target: Exclude<ExportCrs, "auto">): Position[] {
   if (target === "utm" || !sourceCrs.proj4) return ring;
   try {
     const converter = proj4(sourceCrs.proj4, "WGS84");
@@ -21,7 +21,8 @@ function transformRing(ring: Position[], sourceCrs: Crs, target: ExportCrs): Pos
 }
 
 export function exportGeoJsonText(boxes: DelineatedBox[], sourceCrs: Crs, target: ExportCrs): string {
-  const isWgs84 = target === "epsg4326" && Boolean(sourceCrs.proj4);
+  const output = target === "auto" ? "epsg4326" : target;
+  const isWgs84 = output === "epsg4326" && Boolean(sourceCrs.proj4);
   const collection = {
     type: "FeatureCollection",
     name: "trace_boundaries",
@@ -40,7 +41,7 @@ export function exportGeoJsonText(boxes: DelineatedBox[], sourceCrs: Crs, target
       },
       geometry: {
         type: "Polygon",
-        coordinates: [[...transformRing(box.ringNative, sourceCrs, target)].reverse()],
+        coordinates: [[...transformRing(box.ringNative, sourceCrs, output)].reverse()],
       },
     })),
   };
@@ -52,15 +53,17 @@ export function exportFieldBookCsvText(boxes: DelineatedBox[]): string {
 }
 
 const WGS84_PRJ =
-  'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]';
+  'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433],AUTHORITY["EPSG","4326"]]';
 
 export async function exportShapefileZip(
   boxes: DelineatedBox[],
   sourceCrs: Crs,
   target: ExportCrs,
 ): Promise<Blob> {
-  const prj = target === "epsg4326" && sourceCrs.proj4 ? WGS84_PRJ : prjText(sourceCrs);
-  const rings = boxes.map((b) => [transformRing(b.ringNative, sourceCrs, target)]);
+  // Parcel can reproject WGS84 GeoJSON but expects shapefiles in the raster CRS.
+  const output = target === "auto" ? "utm" : target;
+  const prj = output === "epsg4326" && sourceCrs.proj4 ? WGS84_PRJ : prjText(sourceCrs);
+  const rings = boxes.map((b) => [transformRing(b.ringNative, sourceCrs, output)]);
 
   const shp = writeShp(rings, 5);
   const shx = writeShx(rings, 5);

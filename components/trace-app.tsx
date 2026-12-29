@@ -140,7 +140,7 @@ export function TraceApp() {
   const [params, setParams] = useState<DelineateParams>(DEFAULT_PARAMS);
   const [startCorner, setStartCorner] = useState<StartCorner>("tl");
   const [numbering, setNumbering] = useState<NumberingOrder>("standard");
-  const [exportCrs, setExportCrs] = useState<ExportCrs>("epsg4326");
+  const [exportCrs, setExportCrs] = useState<ExportCrs>("auto");
   const [showLabels, setShowLabels] = useState(true);
 
   const [running, setRunning] = useState(false);
@@ -681,6 +681,7 @@ export function TraceApp() {
                   <label className="field">
                     <span>{t("Output CRS")}</span>
                     <select value={exportCrs} onChange={(e) => { e.stopPropagation(); setExportCrs(e.target.value as ExportCrs); }}>
+                      <option value="auto">{t("Auto")}</option>
                       <option value="epsg4326">{t("EPSG:4326 (Lat/Lon)")}</option>
                       <option value="utm">{t("Mosaic CRS")}</option>
                     </select>

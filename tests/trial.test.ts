@@ -80,8 +80,10 @@ describe("field book and exports", () => {
     const native = JSON.parse(exportGeoJsonText(boxes, crs, "utm"));
     expect(native.features[0].geometry.coordinates[0][0]).toEqual(boxes[0].ringNative[0]);
     const geo = JSON.parse(exportGeoJsonText(boxes, crs, "epsg4326"));
+    expect(JSON.parse(exportGeoJsonText(boxes, crs, "auto"))).toEqual(geo);
     expect(geo.features[0].geometry.coordinates[0][0][0]).toBeCloseTo(-99, 2);
-    const zip = await JSZip.loadAsync(await (await exportShapefileZip(boxes, crs, "utm")).arrayBuffer());
+    const zip = await JSZip.loadAsync(await (await exportShapefileZip(boxes, crs, "auto")).arrayBuffer());
+    expect(await zip.file("trace_boundaries.prj")!.async("text")).toContain('AUTHORITY["EPSG","32614"]');
     expect(Object.keys(zip.files)).toHaveLength(5);
     expect(await zip.file("trace_boundaries.dbf")!.async("text")).toContain("Málaga, 1");
     expect((await zip.file("trace_boundaries.shx")!.async("uint8array")).length).toBe(100 + 8 * boxes.length);
