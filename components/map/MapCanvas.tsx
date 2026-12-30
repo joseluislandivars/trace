@@ -186,7 +186,7 @@ export function MapCanvas({
       center: [0, 20],
       zoom: 1.6,
       bearingSnap: 0,
-      pitchWithRotate: false,
+      dragRotate: false, // Use the same vertical gesture on the map and the drawing layer.
       maxPitch: 0,
       attributionControl: { compact: true },
     });
@@ -263,15 +263,15 @@ export function MapCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
 
-  const rotation = useRef<{ x: number; bearing: number; id: number } | null>(null);
+  const rotation = useRef<{ y: number; id: number } | null>(null);
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const map = mapRef.current;
-    if (!map || !e.isPrimary) return;
+    if (!map || !e.isPrimary || measuring) return;
     if (rotating || e.button === 2 || e.ctrlKey) {
       e.preventDefault();
       map.stop();
       e.currentTarget.setPointerCapture(e.pointerId);
-      rotation.current = { x: e.clientX, bearing: map.getBearing(), id: e.pointerId };
+      rotation.current = { y: e.clientY, id: e.pointerId };
       return;
     }
     if (!drawMode || e.button !== 0) return;
@@ -287,7 +287,12 @@ export function MapCanvas({
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const turn = rotation.current;
     if (turn && turn.id === e.pointerId) {
-      mapRef.current?.setBearing(turn.bearing + (e.clientX - turn.x) * (e.shiftKey ? 0.03 : 0.2));
+      // Up moves the top of the image clockwise. Use incremental deltas so
+      // switching precision mid-drag never replays the previous movement.
+      const dy = e.clientY - turn.y;
+      turn.y = e.clientY;
+      const map = mapRef.current;
+      if (map && dy) map.setBearing(map.getBearing() + dy * (e.shiftKey ? 0.03 : 0.2));
       return;
     }
     if (!e.isPrimary || !drawMode || !dragStartPx.current) return;
@@ -322,7 +327,14 @@ export function MapCanvas({
   };
 
   return (
-    <div className="relative h-full w-full">
+    <div
+      className="relative h-full w-full"
+      onContextMenu={e => e.preventDefault()}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => { rotation.current = null; dragStartPx.current = null; setDragRect(null); }}
+    >
       <div ref={containerRef} className="map-root h-full w-full" />
 
       {/* Always-visible SVG overlay for AOI box & delineated plot/row boundaries */}
@@ -382,12 +394,7 @@ export function MapCanvas({
       {/* Screen-space drag layer when Select area is active */}
       {drawMode || rotating ? (
         <div
-          className={"absolute inset-0 z-20 select-none touch-none " + (rotating ? "cursor-ew-resize" : "cursor-crosshair")}
-          onContextMenu={e => e.preventDefault()}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={handlePointerUp}
-          onPointerCancel={() => { rotation.current = null; dragStartPx.current = null; setDragRect(null); }}
+          className={"absolute inset-0 z-20 select-none touch-none " + (rotating ? "cursor-ns-resize" : "cursor-crosshair")}
         >
           {dragRect ? (
             <div

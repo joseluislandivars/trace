@@ -605,8 +605,8 @@ export function TraceApp() {
               </div>
               <p className="mt-1 text-[11px] text-muted">
                 {t(
-                  tool === "rotate" ? "Drag left or right to rotate. Then choose Select area." : params.mode === "plots"
-                    ? "Right-drag to rotate the map. Select only the trial to exclude border rows."
+                  tool === "rotate" ? "Drag up to rotate clockwise or down to rotate counterclockwise. Hold Shift for finer control." : params.mode === "plots"
+                    ? "Right-drag up or down to rotate. Select only the trial to exclude border rows."
                     : "Select just the trial. Shared alleys split rows into segments. Shift-click to select a whole row.",
                 )}
               </p>

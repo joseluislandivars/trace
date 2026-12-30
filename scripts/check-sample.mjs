@@ -68,15 +68,33 @@ try {
   await page.mouse.up();
   const outline = page.locator("polygon:not([role])");
   await outline.waitFor();
-  for (const [tool, mouse] of [["Redraw area","right"], ["Rotate map","left"]]) {
-    await button(tool).click();
-    const before = await outline.getAttribute("points");
-    await page.mouse.move(410,420);
+  // The top AOI edge tracks the image in screen coordinates, even across north.
+  const expectAngle = async degrees => {
+    await page.waitForFunction(expected => {
+      const edge = document.querySelector("polygon:not([role])").points;
+      const angle = Math.atan2(edge[1].y-edge[0].y, edge[1].x-edge[0].x) * 180 / Math.PI;
+      return Math.abs((angle - expected + 540) % 360 - 180) < 0.1;
+    }, degrees);
+  };
+  for (const [tool, mouse] of [[null,"right"], ["Redraw area","right"], ["Rotate map","left"]]) {
+    if (tool) await button(tool).click();
+    await page.mouse.move(410,780);
     await page.mouse.down({button:mouse});
-    await page.mouse.move(490,420,{steps:6});
-    await page.waitForFunction(old => document.querySelector("polygon:not([role])")?.getAttribute("points") !== old, before);
+    await page.mouse.move(410,450,{steps:6});
+    await expectAngle(66);
+    await page.mouse.move(790,450,{steps:3});
+    await expectAngle(66);
+    await page.mouse.move(790,120,{steps:6});
+    await expectAngle(132);
+    await page.keyboard.down("Shift");
+    await page.mouse.move(790,220,{steps:3});
+    await expectAngle(129);
+    await page.mouse.move(790,120,{steps:3});
+    await page.keyboard.up("Shift");
+    await page.mouse.move(410,780,{steps:10});
+    await expectAngle(0);
     await page.mouse.up({button:mouse});
-    await page.keyboard.press("Escape");
+    if (tool) await page.keyboard.press("Escape");
   }
   await button("Clear area").click();
 
