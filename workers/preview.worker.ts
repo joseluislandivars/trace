@@ -5,7 +5,7 @@ import { openRaster, previewRgb, type PreviewWorkerMessage, type RgbPreview } fr
 
 self.onmessage = async ({ data }: MessageEvent<File>) => {
   try {
-    const rgb = await openRaster(data);
+    const rgb = await openRaster(data, true);
     if (!rgb.crs.proj4 || rgb.samples < 3) throw new Error("Invalid RGB mosaic");
     const converter = proj4(rgb.crs.proj4, "WGS84");
     const project = (preview: RgbPreview) => {

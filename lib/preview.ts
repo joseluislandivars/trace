@@ -1,6 +1,14 @@
-import { getDecoder, type GeoTIFFImage } from "geotiff";
+import { type GeoTIFFImage } from "geotiff";
+import { browserDecodePlan } from "@/lib/decode-plan";
+import { decodeJob, decodeTile, fetchRange, jobBoxes, lowerBound, openTileDecoder, readWindow, sampledBounds,
+  type DecodeContext, type DecodeJob, type TileDecoding, type Window } from "@/lib/decode-job";
+import { runDecodePool } from "@/lib/decode-pool";
 
-type Window = { col: number; row: number; width: number; height: number };
+const parallelSources = new WeakMap<GeoTIFFImage, { file: Blob; imageIndex: number }>();
+
+export function enableParallelDecode(image: GeoTIFFImage, file: Blob, imageIndex: number) {
+  parallelSources.set(image, { file, imageIndex });
+}
 type Frame = (planes: Float32Array[], percent: number) => void;
 type Progress = (percent: number) => void;
 const MAX_PIXELS = 4_000_000;
@@ -47,9 +55,33 @@ export async function readPreview(image: GeoTIFFImage, win: Window, samples: num
     }
   }
 
+  const source = parallelSources.get(image);
+  async function parallel(jobs: DecodeJob[], lanes: number, tiles?: TileDecoding, decoder?: Awaited<ReturnType<typeof openTileDecoder>>) {
+    const context: DecodeContext = { ...source!, samples, xs, ys, tiles };
+    return runDecodePool(jobs, lanes, context,
+      () => new Worker(new URL("../workers/decode.worker.ts", import.meta.url)),
+      job => decodeJob(image, job, context, decoder),
+      (index, values) => {
+        const job = jobs[index];
+        let p = 0;
+        for (const box of jobBoxes(image, job)) {
+          const b = sampledBounds(box, xs, ys);
+          if (b.right <= b.left || b.bottom <= b.top) continue;
+          for (let y = b.top; y < b.bottom; y++) {
+            for (let x = b.left; x < b.right; x++) {
+              for (let band = 0; band < samples.length; band++) planes[band][y * width + x] = values[p++];
+            }
+          }
+          filled += (b.right - b.left) * (b.bottom - b.top);
+        }
+        if (job.kind === "window" ? job.publish !== false : job.endOfBatch) publish();
+      });
+  }
+
   const large = win.width * win.height > MAX_PIXELS;
   if (large && !win.col && !win.row && win.width === image.getWidth() && win.height === image.getHeight()
-    && await readByteTiles(image, samples, paint, needed, publish)) return planes;
+    && await readByteTiles(image, samples, paint, needed, publish,
+      source ? { pixels: win.width * win.height, width, height, run: parallel } : undefined)) return planes;
 
   // Generic path for strips, multispectral data, unusual codecs and cropped windows.
   const tileWidth = typeof image.getTileWidth === "function" ? image.getTileWidth() || 1 : 0;
@@ -68,34 +100,85 @@ export async function readPreview(image: GeoTIFFImage, win: Window, samples: num
   const stepY = tileHeight > 0
     ? (rows < tileHeight ? rows : Math.floor(rows / tileHeight) * tileHeight)
     : rows;
+  const boxes: Window[] = [];
   for (const row of centered(win.row, win.height, stepY)) {
     for (const col of centered(win.col, win.width, stepX)) {
       const endX = Math.min((Math.floor(col / stepX) + 1) * stepX, win.col + win.width);
       const endY = Math.min((Math.floor(row / stepY) + 1) * stepY, win.row + win.height);
       const box = { col, row, width: endX - col, height: endY - row };
-      if (!needed(box)) continue;
-      const raw = await image.readRasters({
-        window: [col, row, endX, endY], width: box.width, height: box.height, samples, interleave: false,
-      });
-      paint(box, (i, b) => raw[b][i]);
-      publish();
+      if (needed(box)) boxes.push(box);
     }
+  }
+  if (source && boxes.length) {
+    const desired = browserDecodePlan(win.width * win.height, 1, Number.MAX_SAFE_INTEGER).lanes;
+    if (desired > 1) {
+      const jobs: DecodeJob[] = [];
+      const splitCount = Math.max(1, Math.ceil((desired * 3) / boxes.length));
+      for (const box of boxes) {
+        const pieces = splitWindow(box, tileWidth, tileHeight, splitCount).filter(needed);
+        pieces.forEach((piece, i) => jobs.push({ kind: "window", box: piece, publish: i === pieces.length - 1 }));
+      }
+      let bytes = 0;
+      for (const job of jobs) {
+        if (job.kind !== "window") continue;
+        const box = job.box;
+        const tw = Math.max(1, tileWidth), th = Math.max(1, tileHeight);
+        const paddedW = (Math.ceil((box.col + box.width) / tw) - Math.floor(box.col / tw)) * tw;
+        const paddedH = (Math.ceil((box.row + box.height) / th) - Math.floor(box.row / th)) * th;
+        const selectedBytes = samples.reduce((sum, b) => sum + Math.max(1, image.getSampleByteSize(b)), 0);
+        const bounds = sampledBounds(box, xs, ys);
+        // Decoded blocks, GeoTIFF's output planes and compact sampled values.
+        bytes = Math.max(bytes, 2 * paddedW * paddedH * image.getBytesPerPixel()
+          + 2 * box.width * box.height * selectedBytes
+          + 8 * (bounds.right - bounds.left) * (bounds.bottom - bounds.top) * samples.length);
+      }
+      const plan = browserDecodePlan(win.width * win.height, bytes, jobs.length);
+      if (plan.lanes > 1 && await parallel(jobs, plan.lanes)) return planes;
+    }
+  }
+  for (const box of boxes) {
+    const raw = await readWindow(image, box, samples);
+    paint(box, (i, b) => raw[b][i] as number);
+    publish();
   }
   return planes;
 }
 
-function sampleAxis(start: number, size: number, count: number) {
-  return Float64Array.from({ length: count }, (_, i) => start + Math.floor((i + 0.5) * size / count));
+// Split only along TIFF block boundaries so independent jobs do not decode
+// the same block twice. Global sampling coordinates remain unchanged.
+function splitWindow(box: Window, tileWidth: number, tileHeight: number, count: number): Window[] {
+  if (count <= 1 || tileWidth <= 0 || tileHeight <= 0) return [box];
+  let pieces = [box];
+  while (pieces.length < count) {
+    let best = -1;
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      const canX = Math.floor((p.col + p.width - 1) / tileWidth) > Math.floor(p.col / tileWidth);
+      const canY = Math.floor((p.row + p.height - 1) / tileHeight) > Math.floor(p.row / tileHeight);
+      if ((canX || canY) && (best < 0 || p.width * p.height > pieces[best].width * pieces[best].height)) best = i;
+    }
+    if (best < 0) break;
+    const p = pieces[best];
+    const canX = Math.floor((p.col + p.width - 1) / tileWidth) > Math.floor(p.col / tileWidth);
+    const canY = Math.floor((p.row + p.height - 1) / tileHeight) > Math.floor(p.row / tileHeight);
+    let replacement: Window[];
+    if (canY && (!canX || p.height >= p.width)) {
+      let y = Math.floor((p.row + p.height / 2) / tileHeight) * tileHeight;
+      if (y <= p.row) y = (Math.floor(p.row / tileHeight) + 1) * tileHeight;
+      replacement = [{ ...p, height: y - p.row }, { ...p, row: y, height: p.row + p.height - y }];
+    } else {
+      let x = Math.floor((p.col + p.width / 2) / tileWidth) * tileWidth;
+      if (x <= p.col) x = (Math.floor(p.col / tileWidth) + 1) * tileWidth;
+      replacement = [{ ...p, width: x - p.col }, { ...p, col: x, width: p.col + p.width - x }];
+    }
+    pieces.splice(best, 1, ...replacement);
+  }
+  pieces = pieces.filter(p => p.width > 0 && p.height > 0);
+  return pieces;
 }
 
-function lowerBound(axis: Float64Array, value: number) {
-  let low = 0, high = axis.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (axis[mid] < value) low = mid + 1;
-    else high = mid;
-  }
-  return low;
+function sampleAxis(start: number, size: number, count: number) {
+  return Float64Array.from({ length: count }, (_, i) => start + Math.floor((i + 0.5) * size / count));
 }
 
 function* centered(start: number, size: number, step: number) {
@@ -113,7 +196,7 @@ function* centered(start: number, size: number, step: number) {
 // for analysis.
 async function readByteTiles(image: GeoTIFFImage, samples: number[],
   paint: (box: Window, read: (pixel: number, band: number) => number) => boolean,
-  needed: (box: Window) => boolean, publish: () => void) {
+  needed: (box: Window) => boolean, publish: () => void, parallel?: ParallelTiles) {
   if (!image.isTiled || image.planarConfiguration !== 1) return false;
   const dir = image.fileDirectory, compression = dir.getValue("Compression") ?? 1;
   const stride = image.getSamplesPerPixel(), tw = image.getTileWidth(), th = image.getTileHeight();
@@ -128,7 +211,8 @@ async function readByteTiles(image: GeoTIFFImage, samples: number[],
   const parameters = { tileWidth: tw, tileHeight: th, predictor, bitsPerSample: 8,
     planarConfiguration: 1, samplesPerPixel: stride,
     JPEGTables: compression === 7 ? await dir.loadValue("JPEGTables") : undefined };
-  const decoder = await getDecoder(compression, parameters);
+  const decoding: TileDecoding = { compression, parameters };
+  const decoder = await openTileDecoder(decoding);
   const tiles = Array.from(offsets, (offset, id) => ({ offset: Number(offset), length: Number(sizes[id]), id }))
     .filter(({ id }) => needed({ col: id % cols * tw, row: Math.floor(id / cols) * th, width: tw, height: th }));
   if (tiles.some(t => !Number.isSafeInteger(t.offset) || t.offset < 0 || t.length > MAX_READ)) return false;
@@ -147,16 +231,38 @@ async function readByteTiles(image: GeoTIFFImage, samples: number[],
     batches.push({ group, distance, offset, length: end - offset });
   }
   batches.sort((a, b) => a.distance - b.distance);
-  const fetchBatch = async ({offset, length}: {offset: number; length: number}) =>
-    length ? new Uint8Array((await image.source.fetch([{ offset, length }]))[0]) : new Uint8Array();
+  const fetchBatch = ({offset, length}: {offset: number; length: number}) => fetchRange(image, offset, length);
+  if (parallel) {
+    const desired = browserDecodePlan(parallel.pixels, 1, tiles.length).lanes;
+    if (desired > 1) {
+      // Smaller jobs balance work between lanes without changing the original progress boundaries.
+      const chunk = Math.min(96, Math.max(4, Math.ceil(tiles.length / (desired * 3))));
+      const jobs: DecodeJob[] = [];
+      let bytes = 0;
+      for (const batch of batches) {
+        for (let i = 0; i < batch.group.length; i += chunk) {
+          const group = batch.group.slice(i, i + chunk);
+          const offset = group[0].offset;
+          const end = group.reduce((max, t) => Math.max(max, t.offset + t.length), offset);
+          const length = end - offset;
+          jobs.push({ kind: "tiles", tiles: group, offset, length, endOfBatch: i + chunk >= batch.group.length });
+          const largest = group.reduce((max, t) => Math.max(max, t.length), 0);
+          // Compressed range, compressed tile copy, decoded tile and codec working memory.
+          bytes = Math.max(bytes, length + 2 * largest + 3 * tw * th * stride);
+        }
+      }
+      // Compact results are retained until earlier jobs finish, bounded by two copies of the output.
+      const resultBytes = 2 * parallel.width * parallel.height * samples.length * 4;
+      const plan = browserDecodePlan(parallel.pixels, bytes + resultBytes / desired, jobs.length);
+      if (plan.lanes > 1 && await parallel.run(jobs, plan.lanes, decoding, decoder)) return true;
+    }
+  }
   for (let i = 0; i < batches.length; i++) {
     const batch = batches[i];
     const bytes = await fetchBatch(batch);
-    for (const { id, offset, length } of batch.group) {
-      const start = offset - batch.offset;
-      const compressed = bytes.subarray(start, start + length);
-      const pixels = !length ? null : new Uint8Array(await decoder.decode(compressed.slice().buffer));
-      if (pixels && pixels.length < tw * th * stride) throw new Error("Incomplete TIFF tile");
+    for (const tile of batch.group) {
+      const id = tile.id;
+      const pixels = await decodeTile(decoder, bytes, batch.offset, tile, tw * th * stride);
       paint({ col: id % cols * tw, row: Math.floor(id / cols) * th, width: tw, height: th },
         (i, b) => pixels ? pixels[i * stride + samples[b]] : NaN);
     }
@@ -164,6 +270,14 @@ async function readByteTiles(image: GeoTIFFImage, samples: number[],
   }
   return true;
 }
+
+type ParallelTiles = {
+  pixels: number;
+  width: number;
+  height: number;
+  run: (jobs: DecodeJob[], lanes: number, tiles?: TileDecoding,
+    decoder?: Awaited<ReturnType<typeof openTileDecoder>>) => Promise<boolean>;
+};
 
 // TIFF LZW uses MSB-first codes with early width changes. Store dictionary
 // entries as ranges in the current tile instead of allocating arrays per code.

@@ -145,3 +145,27 @@ describe("segmented crop rows", () => {
     expect(result.boxes[0].areaM2).toBeCloseTo(1.75);
   });
 });
+
+it("finds short horizontal rows even when the field is taller than wide", () => {
+  const grid = field((x, y) => Math.abs(y) < 180 && Math.abs(y - Math.round(y / 10) * 10) < 3 &&
+    Math.abs(x) < 85 && Math.abs(x - Math.round(x / 60) * 60) < 25);
+  const result = delineateGrid(grid, { ...DEFAULT_PARAMS, mode: "rows", autoTune: false, minAreaM2: 0.3 }, crs);
+  expect(Math.abs(result.angleDeg)).toBeLessThan(2);
+  expect(result.boxes.length).toBeGreaterThan(90);
+});
+
+it("recovers staggered strips in blocks with complementary row gaps", () => {
+  const grid = field((x, y) => {
+    const block = Math.floor((x + 160) / 80);
+    if (block < 0 || block >= 4 || Math.abs(x + 120 - block * 80) >= 34) return false;
+    const offset = y - (block % 2) * 6;
+    return Math.abs(offset) < 162 && Math.abs(offset - Math.round(offset / 12) * 12) <= 3;
+  });
+  const result = delineateGrid(grid, { ...DEFAULT_PARAMS, mode: "rows", autoTune: false, minAreaM2: 0.3 }, crs);
+  expect(Math.abs(result.angleDeg)).toBeLessThan(1);
+  expect(result.boxes).toHaveLength(108);
+  const aligned = delineateGrid(grid, { ...DEFAULT_PARAMS, mode: "rows", autoTune: false,
+    minAreaM2: 0.3, angleOverrideDeg: 0 }, crs);
+  expect(aligned.boxes).toHaveLength(108);
+  expect(aligned.warning).toBe("uncertain");
+});

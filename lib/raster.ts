@@ -1,4 +1,4 @@
-import { readPreview } from "@/lib/preview";
+import { enableParallelDecode, readPreview } from "@/lib/preview";
 import { fromBlob, type GeoTIFFImage } from "geotiff";
 import { mapFromPixel, windowTransform, type Affine, type BBox, type PixelWindow } from "@/lib/affine";
 import { alphaSampleIndex, rgbScale, rgbValidity, type RgbPlanes } from "@/lib/canopeo";
@@ -44,8 +44,8 @@ export type PreviewWorkerMessage =
 type Directory = { getValue(name: string): unknown };
 
 /** Opens a GeoTIFF. Internal overviews, when present, are used for the map preview only. */
-export async function openRaster(blob: Blob): Promise<OpenedRaster> {
-  const main = await imagesOf(blob);
+export async function openRaster(blob: Blob, parallel = false): Promise<OpenedRaster> {
+  const main = await imagesOf(blob, parallel);
   const full = main[0];
   if (!full) throw new PlotError("The raster could not be read.");
   const crs = crsOf(full.image);
@@ -166,7 +166,7 @@ export async function previewRgb(source: OpenedRaster, box: BBox, maxSize = 960,
   return render(planes);
 }
 
-async function imagesOf(blob: Blob) {
+async function imagesOf(blob: Blob, parallel = false) {
   let tiff;
   try {
     tiff = await fromBlob(blob);
@@ -197,6 +197,7 @@ async function imagesOf(blob: Blob) {
       };
     }
     if (!transform || width <= 0 || height <= 0) continue;
+    if (parallel) enableParallelDecode(image, blob, i);
     images.push({ image, transform, width, height, res: Math.hypot(transform.a, transform.d) || Math.abs(transform.a) });
   }
   return images;

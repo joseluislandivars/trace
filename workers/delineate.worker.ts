@@ -24,7 +24,7 @@ self.onmessage = async (event: MessageEvent<DelineateWorkerRequest>) => {
   try {
     const { rgb, chm, params, startCorner, numbering, areaCorners = null, maxWorkingSize = 1100 } = event.data;
     post({ type: "progress", pct: 8, template: "Opening the mosaic" });
-    const mosaic = await openRaster(rgb);
+    const mosaic = await openRaster(rgb, true);
 
     if (mosaic.samples < 3 || mosaicCrsError(mosaic.crs) || mosaic.transform.a <= 0 || mosaic.transform.e >= 0 || mosaic.transform.b || mosaic.transform.d) {
       throw new Error("Use a north-up RGB GeoTIFF with a projected coordinate system in metres.");
@@ -95,7 +95,7 @@ self.onmessage = async (event: MessageEvent<DelineateWorkerRequest>) => {
     let chmData: Float32Array | null = null;
     if (chm) {
       post({ type: "progress", pct: 56, template: "Reading the canopy height model" });
-      const chmRaster = await openRaster(chm);
+      const chmRaster = await openRaster(chm, true);
       if (!chmRaster.crs.proj4 || chmRaster.samples !== 1) throw new Error("Use a georeferenced single-band CHM in metres.");
       const sameProj =
         Boolean(mosaic.crs.proj4 && chmRaster.crs.proj4) &&

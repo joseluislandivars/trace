@@ -261,9 +261,28 @@ export function estimateOrientation(mask: Uint8Array, w: number, h: number, rows
     ys.push(Math.floor(i / w) + 0.5 - h / 2);
   }
   const half = Math.ceil(Math.hypot(w, h) / 2) + 2;
-  const px = new Uint32Array(2 * half), py = new Uint32Array(2 * half);
+  // Score row direction in separate strips so staggered blocks cannot
+  // cancel one another in a single projection across the whole field.
+  const strips = rows ? 8 : 1;
+  const px = Array.from({ length: strips }, () => new Uint32Array(2 * half));
+  const py = Array.from({ length: strips }, () => new Uint32Array(2 * half));
+  const acrossX = xs.map(x => Math.floor((x / w + 0.5) * strips));
+  const acrossY = ys.map(y => Math.floor((y / h + 0.5) * strips));
   function energy(p: Uint32Array) {
     let sum = 0;
+    if (rows) {
+      // Subtract the local background so large blocks and the trial
+      // outline do not dominate the response from narrow parallel rows.
+      const radius = Math.max(3, Math.round(Math.min(w, h) / 45));
+      let local = 0;
+      for (let i = 0; i < radius; i++) local += p[i];
+      for (let i = 0; i < p.length; i++) {
+        local += (p[i + radius] ?? 0) - (p[i - radius - 1] ?? 0);
+        const contrast = (p[i-1] ?? 0) + p[i] + (p[i+1] ?? 0) - 3 * local / (2 * radius + 1);
+        sum += contrast * contrast;
+      }
+      return sum;
+    }
     for (let i = 1; i < p.length - 1; i++) sum += (p[i-1] + p[i] + p[i+1]) ** 2;
     return sum;
   }
@@ -271,13 +290,14 @@ export function estimateOrientation(mask: Uint8Array, w: number, h: number, rows
   function score(deg: number) {
     const rad = deg * Math.PI / 180;
     const c = Math.cos(rad), s = Math.sin(rad);
-    px.fill(0);
-    py.fill(0);
+    for (const p of px) p.fill(0);
+    for (const p of py) p.fill(0);
     for (let i = 0; i < xs.length; i++) {
-      px[Math.floor(xs[i] * c + ys[i] * s + half)]++;
-      py[Math.floor(ys[i] * c - xs[i] * s + half)]++;
+      px[acrossY[i]][Math.floor(xs[i] * c + ys[i] * s + half)]++;
+      py[acrossX[i]][Math.floor(ys[i] * c - xs[i] * s + half)]++;
     }
-    const x = energy(px), y = energy(py);
+    const x = px.reduce((sum, p) => sum + energy(p), 0);
+    const y = py.reduce((sum, p) => sum + energy(p), 0);
     const value = rows ? Math.max(x, y) : x * y;
     if (value > best) {
       best = value;
@@ -634,6 +654,59 @@ export function delineateGrid(
     }
   });
 
+  let localRows = false;
+  // Staggered blocks can cancel one another in the field-wide projection.
+  // Use local evidence only when several long blocks agree on row spacing.
+  if (params.mode === "rows" && !guided) {
+    const profile = new Float32Array(rw);
+    for (let i = 0; i < rotMask.length; i++) profile[i % rw] += rotMask[i];
+    const blocks = bands(profile, 0.35, size, gap, params.uniformSize);
+    const candidates = blocks.flatMap(col => {
+      const local = new Float32Array(rh);
+      for (let y = 0; y < rh; y++) {
+        for (let x = col.start; x <= col.end; x++) local[y] += rotMask[y * rw + x];
+      }
+      const runs = repeatedRows(local, params.uniformSize);
+      if (!runs) return [];
+      const pitch = median(runs.slice(1).map((r,i) => midpoint(r) - midpoint(runs[i])));
+      return span(col) >= 4 * pitch ? [{ col, runs, pitch }] : [];
+    });
+    if (candidates.length >= 3 && candidates.length >= blocks.length * 0.75) {
+      const pitch = median(candidates.map(b => b.pitch));
+      const consistent = candidates.filter(b => Math.abs(b.pitch - pitch) <= 0.2 * pitch);
+      const segments = consistent.flatMap(({col, runs}) => runs.map(row => ({col, row})));
+      if (consistent.length >= 3 && segments.length > rawRects.length * 1.5) {
+        // Use a common footprint for uniform rows, constrained by actual
+        // neighbor spacing. Exclude irregular peaks from the replacement.
+        const thickness = pitch * 0.7;
+        const length = dimensions(consistent.map(b => b.col), true)[0].size;
+        const local = segments.sort((a,b) => midpoint(a.row) - midpoint(b.row));
+        const replacement: typeof rawRects = [];
+        const lastBottom = new Map<Segment, number>();
+        let bandIdx = -1, start = -Infinity;
+        for (const {row,col} of local) {
+          const y = midpoint(row), x = midpoint(col);
+          if (y - start > 0.5 * pitch) {
+            start = y;
+            bandIdx++;
+          }
+          const halfX = (params.uniformSize ? length : span(col)) / 2 - trim;
+          const halfY = (params.uniformSize ? thickness : span(row)) / 2 - trim;
+          if (halfX <= 0 || halfY <= 0 || 4 * halfX * halfY * dxM * dyM < params.minAreaM2) continue;
+          // Column widths are disjoint and bands arrive top to bottom.
+          if (y - halfY < (lastBottom.get(col) ?? -Infinity)) continue;
+          lastBottom.set(col, y + halfY);
+          replacement.push({ x0:x-halfX, x1:x+halfX, y0:y-halfY, y1:y+halfY, bandIdx });
+        }
+        if (replacement.length > rawRects.length) {
+          rawRects.length = 0;
+          for (const rect of replacement) rawRects.push(rect);
+          localRows = true;
+        }
+      }
+    }
+  }
+
   const toNative = (rx: number, ry: number): Position => {
     const dx = rx + minRX - cx;
     const dy = ry + minRY - cy;
@@ -674,7 +747,7 @@ export function delineateGrid(
     (weak > 0 && weak * 2 >= rawRects.length);
   const clipped = layout && params.uniformSize &&
     (heights.some(h => h.size < layout.y * 0.95) || widths.some(w => w.size < layout.x * 0.95));
-  const uncertain = clipped || weak > 0 || missing > 0 || boxes.length < 2 || (params.mode === "plots" && (colBands.length < 2 || rowBands.length < 2));
+  const uncertain = localRows || clipped || weak > 0 || missing > 0 || boxes.length < 2 || (params.mode === "plots" && (colBands.length < 2 || rowBands.length < 2));
   return {
     warning: sparse ? "sparse" : uncertain ? "uncertain" : null,
     angleDeg,
