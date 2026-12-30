@@ -1,4 +1,5 @@
 "use client";
+import { watchDetail } from "@/lib/detail";
 
 import "maplibre-gl/dist/maplibre-gl.css";
 import { setWorkerUrl, LngLatBounds, Map, ScaleControl, type ImageSource } from "maplibre-gl";
@@ -38,6 +39,7 @@ type Props = {
   measuring: boolean;
   metric: boolean;
   basemap: BasemapId;
+  detailFile: File | null;
   image: MapOverlayImage | null;
   features: MapFeatureCollection;
   showLabels: boolean;
@@ -82,6 +84,7 @@ export function MapCanvas({
   onReady, rotating, measuring, metric,
   basemap,
   image,
+  detailFile,
   features,
   showLabels,
   fitKey,
@@ -325,6 +328,11 @@ export function MapCanvas({
     onAoiChange([[left, top], [right, top], [right, bottom], [left, bottom]]
       .map(([px, py]) => map.unproject([px, py]).toArray()));
   };
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (map && image && detailFile) return watchDetail(map, detailFile, image.coordinates, "trace-mosaic-layer");
+  }, [image, detailFile]);
 
   return (
     <div

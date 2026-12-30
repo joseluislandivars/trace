@@ -457,6 +457,7 @@ export function TraceApp() {
         metric={unit === "m"}
         basemap={basemap}
         image={preview}
+        detailFile={!running && previewPct === null ? rgbFile : null}
         features={mapFeatures}
         showLabels={showLabels}
         fitKey={fitKey}

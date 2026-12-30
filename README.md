@@ -8,9 +8,13 @@ Trace draws rectangular plot boundaries or parallel crop rows from a drone RGB o
 
 *Athalassa, Cyprus. Trace overlays on cropped and rotated [PHENOWEX imagery](https://doi.org/10.5281/zenodo.23529043) by Sajjad et al. (2026), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).*
 
+## Map detail
+
+Pause after zooming in to see a sharper window on compatible 8-bit RGB GeoTIFFs. The app uses the available processor and memory hints to limit the window to 1,280–2,304 pixels per side. It reads only the needed region, using a suitable overview when available. If the source blocks are too large, the overview stays visible. Zoom in further or use a tiled GeoTIFF with overviews for very large mosaics. The detail layer is for viewing only and pauses during processing.
+
 ## Run locally
 
-[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.1.0/trace-1.1.0.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
+[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.0/trace-1.2.0.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
 
 - On Windows, double-click `Start.cmd`.
 - On macOS, open Terminal in the extracted folder and run `bash start.sh`.
@@ -105,4 +109,4 @@ Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not 
 
 ## How to cite
 
-Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.1.0) (v1.1.0). Software. See [CITATION.cff](CITATION.cff).
+Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.0) (v1.2.0). Software. See [CITATION.cff](CITATION.cff).
