@@ -14,7 +14,7 @@ Pause after zooming in to see a sharper window on compatible 8-bit RGB GeoTIFFs.
 
 ## Run locally
 
-[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.1/trace-1.2.1.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
+[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.2/trace-1.2.2.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
 
 - On Windows, double-click `Start.cmd`.
 - On macOS, open Terminal in the extracted folder and run `bash start.sh`.
@@ -26,7 +26,7 @@ Trace reads files in your browser. The satellite basemap requests tiles from Esr
 ## Map a trial
 
 1. Choose a north-up RGB GeoTIFF in a supported projected coordinate system in metres, such as WGS 84 UTM. Bands 1–3 must be red, green and blue. A georeferenced single-band canopy height model (CHM) in metres is optional.
-2. Choose **Plots** for separate rectangles or **Rows** for parallel strips, including long row segments separated by cross-alleys. Right-drag or choose **Rotate map**. Drag up to turn the image clockwise and down to turn it counterclockwise. Hold Shift for finer control. Right-drag also works while selecting an area. Rotation changes the view only. Leave **Angle override** blank for automatic detection.
+2. Choose **Plots** for separate rectangles or **Rows** for parallel strips, including long row segments separated by cross-alleys. After a Plots run, Trace may suggest Rows mode when narrow parallel crop rows dominate. The layout stays on Plots until you switch it. Right-drag or choose **Rotate map**. Drag up to turn the image clockwise and down to turn it counterclockwise. Hold Shift for finer control. Right-drag also works while selecting an area. Rotation changes the view only. Leave **Angle override** blank for automatic detection.
 3. Click **Select area** and drag around the trial, leaving out border rows, weeds and neighbouring blocks. Leave a little bare ground around the outside plants. If the image already contains just the trial, you can skip this step.
 4. Choose the starting corner and numbering order. **Serpentine** reverses direction on alternate rows. Click **Delineate**.
 5. Check the plot count, alignment and numbering against the field plan. Select an outline to inspect or delete it. Shift-click to highlight a whole row, then choose **Delete selected** to remove all highlighted segments. Check planted border and guard rows against your field plan before numbering. Deletion renumbers the remaining plots and reapplies field-book matches. Redraw the area and run again if the trial includes extra strips.
@@ -54,6 +54,7 @@ Trace uses up to four workers for large GeoTIFF reads, subject to CPU and memory
 - **Rows.** Trace looks for a regular spacing among at least eight parallel vegetation bands at several thresholds. This helps distinguish closely spaced rows even when the gaps are only a few pixels wide. When staggered rows obscure that pattern across the field, Trace also checks for regular bands within individual blocks. It uses these estimates only when at least three long blocks agree on spacing and more rows are supported. Review the warning and check alignment before exporting. Otherwise it uses the ordinary band search. It separates long segments at shared cross-alleys when the typical block length is at least four times the strip width. A break in a single row does not by itself split that row. Entering both dimensions uses the measured layout instead. These are local heuristics. Trace cannot identify which planted rows the field plan excludes.
 - **Measured dimensions.** Trace tests both orientations of the two sides and scores bands by local contrast and agreement with the measured size. With uniform sizing, it uses the entered dimensions, limited by the closest spacing before trimming. When at least six bands have consistent spacing, Trace can recover faint internal divisions using the repeating pattern. Each cell still needs vegetation. With uniform sizing off, the measured dimensions guide detection and the observed bands set the sizes. These rules are local design choices. They replace the automatic minimum-area filter when both sides are supplied.
 - **Sparse cover.** A message suggests waiting for another flight if estimated cover is below 3%, less than 2.5% survives the mask, or at least half of candidate rectangles have less than 12% cover. These are local screening rules. Shadows, crop colour, missing plants and height settings can also reduce the signal. The warning cannot establish crop age.
+- **Rows suggestion.** After a Plots run, Trace checks whether narrow, high-aspect parallel vegetation bands dominate. If they do, it suggests switching to Rows mode. The layout stays on Plots until you switch it.
 
 Trace estimates canopy-based outlines. It cannot infer the intended treatment layout or surveyed plot dimensions. Border plants may look identical to trial plants. Closed alleys, irregular planting, narrow or curving rows, and sparse emergence can lead to merged or missing boundaries. Check the map before using exported areas or assigning treatments.
 
@@ -111,4 +112,4 @@ Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not 
 
 ## How to cite
 
-Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.1) (v1.2.1). Software. See [CITATION.cff](CITATION.cff).
+Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.2) (v1.2.2). Software. See [CITATION.cff](CITATION.cff).

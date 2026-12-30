@@ -770,6 +770,23 @@ export function TraceApp() {
                   : "Check the spacing and plot count. Select just the trial and try again if boundaries are missing or merged.")}
               </p>
             )}
+            {result?.suggestRows && result.mode === "plots" ? (
+              <div role="status" className="px-4 pb-3">
+                <p className="text-sm text-amber-900">
+                  {t("These look like narrow crop rows. Try Rows mode for better results.")}
+                </p>
+                <Button
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => {
+                    clearResult();
+                    setParams((p) => ({ ...p, mode: "rows" }));
+                  }}
+                >
+                  {t("Switch to Rows")}
+                </Button>
+              </div>
+            ) : null}
 
             {progress ? (
               <div className="px-4 pb-3" role="status">

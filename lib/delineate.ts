@@ -1,6 +1,7 @@
 import { isGreen } from "@/lib/canopeo";
 import type { Crs } from "@/lib/crs";
 import type { Position } from "@/lib/geometry";
+import { narrowRowsDominate } from "@/lib/narrow-rows";
 
 export type LayoutMode = "plots" | "rows";
 export type StartCorner = "tl" | "tr" | "bl" | "br";
@@ -87,6 +88,8 @@ export type DelineationResult = {
   hasGeoreference: boolean;
   suggested?: SuggestedStats;
   warning: "sparse" | "uncertain" | null;
+  /** Plots mode only: narrow parallel crop rows dominate the canopy. */
+  suggestRows: boolean;
 };
 
 /** Compute ExG (Excess Green) normalized index for a pixel in [−1, 2]. */
@@ -759,6 +762,7 @@ export function delineateGrid(
     usedChm: Boolean(grid.chm && grid.chm.length === w * h),
     hasGeoreference: Boolean(crs.proj4),
     suggested,
+    suggestRows: params.mode === "plots" && narrowRowsDominate(mask, w, h),
   };
 }
 

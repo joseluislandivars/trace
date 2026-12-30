@@ -102,6 +102,7 @@ try {
   await button("Delineate").click();
   const polygons = page.locator("polygon[role=button]");
   await polygons.first().waitFor();
+  assert.equal(await page.getByText("These look like narrow crop rows. Try Rows mode for better results.").count(), 0);
   const initial = await polygons.count();
   await page.locator(".field select").nth(1).selectOption("serpentine");
   async function exportFile(name) {
