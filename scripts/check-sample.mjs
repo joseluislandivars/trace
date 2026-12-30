@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import JSZip from "jszip";
 import { chromium } from "playwright";
 
 const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
@@ -48,6 +49,7 @@ try {
   await page.getByRole("tooltip").waitFor();
   await page.keyboard.press("Escape");
   assert.equal(await page.getByRole("tooltip").count(), 0);
+  assert.equal(await page.locator("#exportCrs").inputValue(), "utm");
   const length = page.getByLabel("Plot length", {exact: true});
   const width = page.getByLabel("Plot width", {exact: true});
   await length.fill("6.4");
@@ -102,11 +104,21 @@ try {
   await count(12);
   await page.getByText(/6 matched CSV rows/).waitFor();
   await page.locator(".field select").nth(1).selectOption("serpentine");
-  const [download] = await Promise.all([page.waitForEvent("download"), button("GeoJSON").click()]);
-  const stream = await download.createReadStream();
-  const parts = [];
-  for await (const part of stream) parts.push(part);
-  const { features } = JSON.parse(Buffer.concat(parts).toString());
+  async function exportFile(name) {
+    const [download] = await Promise.all([page.waitForEvent("download"), button(name).click()]);
+    const parts = [];
+    for await (const part of await download.createReadStream()) parts.push(part);
+    return Buffer.concat(parts);
+  }
+  const { crs, features } = JSON.parse((await exportFile("GeoJSON")).toString());
+  assert.equal(crs.properties.name, "urn:ogc:def:crs:EPSG::32614");
+  const [x, y] = features[0].geometry.coordinates[0][0];
+  assert.ok(x >= 500000 && x <= 500028 && y >= 3390000 && y <= 3390016);
+  const zip = await JSZip.loadAsync(await exportFile("Shapefile ZIP"));
+  assert.match(await zip.file("trace_boundaries.prj").async("text"), /AUTHORITY\["EPSG","32614"\]/);
+  const shp = await zip.file("trace_boundaries.shp").async("nodebuffer");
+  assert.equal(shp.readDoubleLE(156), x);
+  assert.equal(shp.readDoubleLE(164), y);
   assert.equal(features.length, 12);
   assert.equal(features[0].properties.name, "Line A");
   assert.ok(features[4].geometry.coordinates[0][0][0] > features[5].geometry.coordinates[0][0][0]);

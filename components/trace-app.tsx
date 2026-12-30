@@ -178,7 +178,7 @@ export function TraceApp() {
   const [params, setParams] = useState<DelineateParams>(DEFAULT_PARAMS);
   const [startCorner, setStartCorner] = useState<StartCorner>("tl");
   const [numbering, setNumbering] = useState<NumberingOrder>("standard");
-  const [exportCrs, setExportCrs] = useState<ExportCrs>("auto");
+  const [exportCrs, setExportCrs] = useState<ExportCrs>("utm");
   const [showLabels, setShowLabels] = useState(true);
 
   const [running, setRunning] = useState(false);
@@ -742,11 +742,11 @@ export function TraceApp() {
                     />
                   </label>
                   <label htmlFor="exportCrs" className="field">
-                    <span>{t("Output CRS")} <Hint text={t("Auto saves GeoJSON in longitude and latitude and shapefiles in the original mosaic coordinates.")} /></span>
+                    <span>{t("Output CRS")} <Hint text={t("Mosaic CRS keeps both exports in the mosaic coordinates. Auto uses longitude and latitude for GeoJSON only.")} /></span>
                     <select id="exportCrs" value={exportCrs} onChange={(e) => { e.stopPropagation(); setExportCrs(e.target.value as ExportCrs); }}>
+                      <option value="utm">{t("Mosaic CRS")}</option>
                       <option value="auto">{t("Auto")}</option>
                       <option value="epsg4326">{t("EPSG:4326 (Lat/Lon)")}</option>
-                      <option value="utm">{t("Mosaic CRS")}</option>
                     </select>
                   </label>
                 </div>

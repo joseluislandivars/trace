@@ -26,7 +26,7 @@ Trace reads files in your browser. The satellite basemap requests tiles from Esr
 3. Click **Select area** and drag around the trial, leaving out border rows, weeds and neighbouring blocks. Leave a little bare ground around the outside plants. If the image already contains just the trial, you can skip this step.
 4. Choose the starting corner and numbering order. **Serpentine** reverses direction on alternate rows. Click **Delineate**.
 5. Check the plot count, alignment and numbering against the field plan. Select an outline to inspect or delete it. Shift-click to highlight a whole row, then choose **Delete selected** to remove all highlighted segments. Check planted border and guard rows against your field plan before numbering. Deletion renumbers the remaining plots and reapplies field-book matches. Redraw the area and run again if the trial includes extra strips.
-6. Export GeoJSON or a shapefile ZIP for boundaries. Leave **Advanced → Output CRS** on **Auto** for Parcel and Plot. GeoJSON uses WGS 84 longitude and latitude, and shapefiles keep the mosaic’s projected coordinates. You can also choose either system explicitly. CSV exports attributes only. To align the same boundaries with later flights, use Parcel.
+6. Export GeoJSON or a shapefile ZIP for boundaries. **Advanced → Output CRS** defaults to **Mosaic CRS** for both formats. Choose **EPSG:4326 (Lat/Lon)** for WGS 84 longitude and latitude in both formats. **Auto** uses WGS 84 for GeoJSON and keeps shapefiles in the mosaic’s coordinates. CSV exports attributes only. To align the same boundaries with later flights, use Parcel.
 
 ### Measure a plot before running
 
