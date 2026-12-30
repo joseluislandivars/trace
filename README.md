@@ -14,7 +14,7 @@ Pause after zooming in to see a sharper window on compatible 8-bit RGB GeoTIFFs.
 
 ## Run locally
 
-[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.0/trace-1.2.0.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
+[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.1/trace-1.2.1.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
 
 - On Windows, double-click `Start.cmd`.
 - On macOS, open Terminal in the extracted folder and run `bash start.sh`.
@@ -38,7 +38,7 @@ Choose the **ruler** below Rotate map. In **Distance**, click one end of a plot 
 
 For narrow or merged plots, measure the long and short sides of one representative plot, excluding alleys. Match the ruler units to the app’s metres or feet. Under **Advanced**, enter **Plot length** and **Plot width** together. In Rows mode measure one segment between alleys and the width of one planted strip. Leave both blank for automatic detection. Keep **Auto settings** on to estimate colour and height thresholds. Use the information icons for help with each option.
 
-**Try a small example.** Open [mosaic.tif](public/sample/mosaic.tif) and optionally [height.tif](public/sample/height.tif) from the extracted folder. With default settings the simulated example gives 12 plots, or 3 strips in Rows mode. The [sample field book](public/sample/fieldbook_sample.csv) labels the first six plots.
+**Try the Cyprus trial.** Open [mosaic.tif](public/sample/mosaic.tif) and optionally [height.tif](public/sample/height.tif). Use the [empty CSV template](public/sample/fieldbook_template.csv) with your own records and Trace IDs.
 
 **Field books.** Use a unique positive integer `fid` for each record. Trace joins by number, so confirm the starting corner and order before interpreting labels. It generates `fid`, `row` and `col` in traversal order and keeps other matched columns. Shapefiles shorten field names to 10 characters and text to 254 UTF-8 bytes. Use GeoJSON for longer attributes.
 
@@ -59,7 +59,7 @@ Trace estimates canopy-based outlines. It cannot infer the intended treatment la
 
 ## Sample checks
 
-This development comparison uses one flight from the tuning dataset. It does not establish accuracy on other trials. Reference polygons were used for comparison only. Each prediction was paired with at most one reference by maximizing total intersection over union (IoU), the overlap area divided by the combined area.
+This development comparison used the original flight crop before downsampling for distribution. It does not establish accuracy on other trials. Reference polygons were used for comparison only. Each prediction was paired with at most one reference by maximizing total intersection over union (IoU), the overlap area divided by the combined area.
 
 | RGB input | Automatic result | Median IoU | Median centre separation |
 | --- | --- | ---: | ---: |
@@ -89,24 +89,26 @@ Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not 
 
   Trace adapts the RGB ratios and absolute excess-green test for its automatic mask. It shares Plot’s cutoffs of 0.95, 0.95 and 20 on an 8-bit scale. The paper evaluates canopy cover. Trace’s boundary detection and next-flight suggestion are separate local methods.
 
-### Data and software
+### Data
 
 - Sajjad, N., Kamilaris, A., Pallides, A., & Padubidri, C. (2026). [UAV-LiDAR Dataset for High-Throughput Phenotyping of Triticale and Durum Wheat Genotypes in Athalassa, Cyprus (2024–2025)](https://doi.org/10.5281/zenodo.23529043). *Zenodo*, record 23529043. [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
-  The preview and video use cropped and rotated views of the March 13 orthomosaic with new Trace overlays. The 80 source polygons were converted to WGS 84 for comparison. An additional height test used the resampled surface minus terrain, with negative values clamped to zero and nodata preserved. The seedling example is simulated.
+  The video shows rotated imagery and Trace overlays. Source outlines informed the development comparison. See [sample processing](public/sample).
+
+### Software
 
 - Landivar Scott, J. L. (2026). [Plot](https://github.com/joseluislandivars/plot/tree/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83). *GitHub*, v1.0.0, [MIT](https://github.com/joseluislandivars/plot/blob/4b8cbcec31f2dad0bb4ecb93134697b83bb76d83/LICENSE).
 
-  Trace adapts Plot’s raster reading, colour classification and interface controls. The two bundled simulated TIFFs come from Plot’s 12-plot sample, unchanged.
+  Adapts raster reading, colour classification and controls.
 
 - Landivar Scott, J. L. (2026). [Nadir](https://github.com/joseluislandivars/nadir/tree/65e84f9b418ac81b83544c1aaadc613078f9bf9f). *GitHub*, revision 65e84f9, [MIT](https://github.com/joseluislandivars/nadir/blob/65e84f9b418ac81b83544c1aaadc613078f9bf9f/LICENSE).
 
-  Trace reuses Nadir’s measurement calculations, coordinate readouts and geometry exports. The ruler and its map interactions are adapted to work alongside trial selection.
+  Adapts measurements, coordinates and geometry exports.
 
 - Turf Authors (2026). [Turf.js](https://github.com/Turfjs/turf/releases/tag/v7.5.1). *GitHub*, v7.5.1, MIT.
 
-  The ruler uses [length](https://turfjs.org/docs/api/length) for distance and perimeter and [area](https://turfjs.org/docs/api/area) for geodesic area. Trace computes delineated plot sizes separately in the projected mosaic grid.
+  The ruler uses geodesic [length](https://turfjs.org/docs/api/length) and [area](https://turfjs.org/docs/api/area).
 
 ## How to cite
 
-Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.0) (v1.2.0). Software. See [CITATION.cff](CITATION.cff).
+Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.1) (v1.2.1). Software. See [CITATION.cff](CITATION.cff).

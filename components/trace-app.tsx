@@ -573,11 +573,11 @@ export function TraceApp() {
                   {t("Match the CSV by fid. Choose where numbering starts below.")}
                 </p>
                 <a
-                  href="/sample/fieldbook_sample.csv"
-                  download="fieldbook_sample.csv"
+                  href="/sample/fieldbook_template.csv"
+                  download="fieldbook_template.csv"
                   className="shrink-0 text-[11px] font-medium text-blue hover:underline"
                 >
-                  {t("Sample CSV")}
+                  {t("CSV template")}
                 </a>
               </div>
               <p className="pt-1 text-[11px] text-muted">

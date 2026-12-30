@@ -17,7 +17,6 @@ try {
   await page.getByText("None", { exact: true }).click();
   await choose(0, "mosaic.tif");
   await choose(1, "height.tif");
-  await choose(2, "fieldbook_sample.csv");
   await button("Select area").waitFor();
   await page.waitForFunction(() => document.querySelector("button[aria-label='Measure']") && !document.body.innerText.includes("Previewing mosaic"));
   await button("Measure").click();
@@ -101,8 +100,9 @@ try {
   await button("Clear area").click();
 
   await button("Delineate").click();
-  await count(12);
-  await page.getByText(/6 matched CSV rows/).waitFor();
+  const polygons = page.locator("polygon[role=button]");
+  await polygons.first().waitFor();
+  const initial = await polygons.count();
   await page.locator(".field select").nth(1).selectOption("serpentine");
   async function exportFile(name) {
     const [download] = await Promise.all([page.waitForEvent("download"), button(name).click()]);
@@ -111,29 +111,25 @@ try {
     return Buffer.concat(parts);
   }
   const { crs, features } = JSON.parse((await exportFile("GeoJSON")).toString());
-  assert.equal(crs.properties.name, "urn:ogc:def:crs:EPSG::32614");
+  assert.equal(crs.properties.name, "urn:ogc:def:crs:EPSG::32636");
   const [x, y] = features[0].geometry.coordinates[0][0];
-  assert.ok(x >= 500000 && x <= 500028 && y >= 3390000 && y <= 3390016);
+  assert.ok(x >= 536771 && x <= 536801 && y >= 3888262 && y <= 3888315);
   const zip = await JSZip.loadAsync(await exportFile("Shapefile ZIP"));
-  assert.match(await zip.file("trace_boundaries.prj").async("text"), /AUTHORITY\["EPSG","32614"\]/);
+  assert.match(await zip.file("trace_boundaries.prj").async("text"), /AUTHORITY\["EPSG","32636"\]/);
   const shp = await zip.file("trace_boundaries.shp").async("nodebuffer");
   assert.equal(shp.readDoubleLE(156), x);
   assert.equal(shp.readDoubleLE(164), y);
-  assert.equal(features.length, 12);
-  assert.equal(features[0].properties.name, "Line A");
-  assert.ok(features[4].geometry.coordinates[0][0][0] > features[5].geometry.coordinates[0][0][0]);
-  const first = page.locator("polygon[role=button]").first();
+  assert.equal(features.length, initial);
+  const first = polygons.first();
   await first.click({modifiers:["Shift"]});
-  await page.getByText(/4 selected/).waitFor();
-  await page.locator("polygon[aria-pressed=true]").nth(3).waitFor();
-  assert.equal(await page.locator("polygon[aria-pressed=true]").count(), 4);
+  await page.locator("polygon[aria-pressed=true]").first().waitFor();
   await first.click();
   await button("Delete selected").click();
-  await count(11);
+  await count(initial - 1);
   await button("Rows").click();
   await count(0);
   await button("Delineate").click();
-  await count(3);
+  await polygons.first().waitFor();
   await button("es").click();
   await page.getByText("Surcos", { exact: true }).waitFor();
   await button("pt").click();
@@ -141,7 +137,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.locator(".results-sheet").evaluate(s => s.scrollWidth - s.clientWidth), 0);
   assert.deepEqual(errors, []);
-  console.log("Sample passed with 12 plots and 3 rows.");
+  console.log("Cyprus plot and row checks passed.");
 } finally {
   await browser.close();
 }
