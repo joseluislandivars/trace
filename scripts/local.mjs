@@ -1,9 +1,9 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, globSync } from "node:fs";
-import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { acquireFolderLock } from "./folder-lock.mjs";
 import { localPort } from "./port.mjs";
 const windows = process.platform === "win32";
 const check = process.argv.includes("--check");
@@ -27,25 +27,23 @@ function fingerprint(patterns) {
 }
 
 async function start() {
-  const lock = createServer();
   const key = createHash("sha256").update(process.cwd()).digest("hex").slice(0, 16);
   const socket = windows ? "\\\\.\\pipe\\setup-" + key : "/tmp/setup-" + key + ".sock";
-  await new Promise((resolve, reject) => {
-    lock.once("error", () => reject(new Error("This folder is already open. Check the other terminal window.")));
-    lock.listen(socket, () => { lock.unref(); resolve(); });
-  });
+  const lock = await acquireFolderLock(socket, windows);
   // Install handlers before setup so a normal stop during npm or the build
   // also releases the folder lock. The shell execs this process on macOS.
   let server;
   let stopping = false;
+  const closeLock = () => { if (lock.listening) lock.close(); };
   const stop = () => {
     stopping = true;
-    if (server) server.kill();
-    else lock.close();
+    if (server && server.exitCode === null && !server.signalCode) server.kill();
+    closeLock();
   };
-  process.once("exit", () => lock.close());
+  process.once("exit", closeLock);
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
+  process.once("SIGHUP", stop);
   const stamp = "node_modules/.installed-local";
   const dependencies = fingerprint(["package*.json", "scripts/copy-*.mjs"]);
   if (!existsSync(next) || !existsSync(stamp) || readFileSync(stamp, "utf8") !== dependencies) {
@@ -63,7 +61,7 @@ async function start() {
   const url = "http://127.0.0.1:" + port;
   if (stopping) return;
   server = spawn(process.execPath, [next, "start", "-H", "127.0.0.1", "-p", String(port)], { stdio: "inherit" });
-  server.once("exit", () => lock.close());
+  server.once("exit", closeLock);
   for (let i = 0; i < 120 && server.exitCode === null && !server.signalCode; i++) {
     await delay(500);
     const response = await fetch(url, { signal: AbortSignal.timeout(4000) }).catch(() => null);
