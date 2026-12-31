@@ -52,6 +52,14 @@ export function useLocalServerStopped() {
   return useSyncExternalStore(subscribe, () => stopped, () => false);
 }
 
+export function getLocalServerStopped() {
+  return stopped;
+}
+
+export function isLocalRuntime() {
+  return typeof window !== "undefined" && isLocalPage();
+}
+
 function isLocalPage() {
   return ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname);
 }
