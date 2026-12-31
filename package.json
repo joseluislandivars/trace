@@ -1,6 +1,6 @@
 {
   "name": "trace",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "private": true,
   "license": "MIT",
   "scripts": {
@@ -10,6 +10,7 @@
     "lint": "eslint",
     "test": "vitest run",
     "test:sample": "node scripts/check-sample.mjs",
+    "test:local-server": "node scripts/check-local-server.mjs",
     "postinstall": "node scripts/copy-assets.mjs"
   },
   "dependencies": {

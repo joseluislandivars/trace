@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Toaster, toast } from "sonner";
 import { AreaPill } from "@/components/area-pill";
 import { LocalRun } from "@/components/local-run";
+import { useLocalServerStopped } from "@/components/local-server-status";
 import { LanguageToggle, useDocumentLanguage, useFill, useT } from "@/components/locale";
 import { MapCanvas, type MapFeatureCollection, type MapOverlayImage } from "@/components/map/MapCanvas";
 import type { BasemapId } from "@/components/map/basemaps";
@@ -149,6 +150,7 @@ export function TraceApp() {
   useDocumentLanguage();
   const t = useT();
   const fillText = useFill();
+  const serverStopped = useLocalServerStopped();
 
   const [unit, setUnit] = useState<Unit>("m");
   const [basemap, setBasemap] = useState<BasemapId>("satellite");
@@ -542,7 +544,7 @@ export function TraceApp() {
           <LocalRun />
           <UnitPicker unit={unit} change={setUnit} />
 
-          <fieldset disabled={running} className="flex flex-col">
+          <fieldset disabled={running || serverStopped} className="flex flex-col">
             <div className="flex flex-col gap-1 px-4 py-2">
               <FileSlot
                 label={t("RGB orthomosaic")}
@@ -632,7 +634,7 @@ export function TraceApp() {
                     {t("Clear area")}
                   </button>
                 ) : previewPct != null ? (
-                  <span className="text-[11px] text-muted">{t("Previewing mosaic")} {Math.round(previewPct)}%</span>
+                  <span className="text-[11px] text-muted">{serverStopped ? t("Stopped") : `${t("Previewing mosaic")} ${Math.round(previewPct)}%`}</span>
                 ) : null}
               </div>
             </div>
@@ -756,8 +758,8 @@ export function TraceApp() {
           </fieldset>
 
           <div className="flex items-center gap-2 px-4 py-3">
-            <Button className="flex-1" variant={running ? "secondary" : "primary"} onClick={running ? stopRun : runDelineation} disabled={!rgbFile || drawMode || (!params.autoTune && (params.sensitivity < 0.4 || params.sensitivity > 2))}>
-              {running ? t("Stop") : t("Delineate")}
+            <Button className="flex-1" variant={running && !serverStopped ? "secondary" : "primary"} onClick={running ? stopRun : runDelineation} disabled={serverStopped || !rgbFile || drawMode || (!params.autoTune && (params.sensitivity < 0.4 || params.sensitivity > 2))}>
+              {serverStopped ? t("Stopped") : running ? t("Stop") : t("Delineate")}
             </Button>
           </div>
           <div ref={outputRef}>
@@ -778,6 +780,7 @@ export function TraceApp() {
                 <Button
                   size="sm"
                   className="mt-2"
+                  disabled={serverStopped}
                   onClick={() => {
                     clearResult();
                     setParams((p) => ({ ...p, mode: "rows" }));
@@ -790,14 +793,22 @@ export function TraceApp() {
 
             {progress ? (
               <div className="px-4 pb-3" role="status">
-                <div className="mb-1 flex justify-between text-[11px] text-muted">
-                  <span>{t(progress.template)}</span>
-                  <span>{progress.pct}%</span>
-                </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
-                  <div className="h-full bg-blue transition-all" style={{ width: `${progress.pct}%` }} />
-                </div>
+                {serverStopped ? (
+                  <div className="text-[11px] text-muted">{t("Stopped")}</div>
+                ) : (
+                  <>
+                    <div className="mb-1 flex justify-between text-[11px] text-muted">
+                      <span>{t(progress.template)}</span>
+                      <span>{progress.pct}%</span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-black/10">
+                      <div className="h-full bg-blue transition-all" style={{ width: `${progress.pct}%` }} />
+                    </div>
+                  </>
+                )}
               </div>
+            ) : serverStopped ? (
+              <div className="px-4 pb-3 text-[11px] text-muted" role="status">{t("Stopped")}</div>
             ) : null}
 
             {result && orderedBoxes.length > 0 ? (
@@ -844,13 +855,13 @@ export function TraceApp() {
 
                 <h2 className="mb-1.5 text-sm font-medium">{t("Export")}</h2>
                 <div className="grid grid-cols-[1fr_auto_1fr] gap-1.5">
-                  <Button size="sm" variant="secondary" onClick={() => void handleExport("geojson")}>
+                  <Button size="sm" variant="secondary" disabled={serverStopped} onClick={() => void handleExport("geojson")}>
                     <span className="whitespace-nowrap">{t("GeoJSON")}</span>
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => void handleExport("shp")}>
+                  <Button size="sm" variant="secondary" disabled={serverStopped} onClick={() => void handleExport("shp")}>
                     <span className="whitespace-nowrap">{t("Shapefile ZIP")}</span>
                   </Button>
-                  <Button size="sm" variant="secondary" onClick={() => void handleExport("csv")}>
+                  <Button size="sm" variant="secondary" disabled={serverStopped} onClick={() => void handleExport("csv")}>
                     <span className="whitespace-nowrap">CSV</span>
                   </Button>
                 </div>
