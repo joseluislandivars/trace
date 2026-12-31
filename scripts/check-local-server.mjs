@@ -40,11 +40,11 @@ const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] })
 let launcher = startLauncher();
 try {
   const url = await launcher.ready;
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(15000);
   await page.goto(url);
   await page.getByText("Running locally").waitFor();
-  assert.equal(await page.locator(".local-server-banner").count(), 0);
+  assert.equal(await page.getByRole("alert").filter({ hasText: "Trace stopped running" }).count(), 0);
 
   await page.locator('input[type="file"]').nth(0).setInputFiles("public/sample/mosaic.tif");
   await page.getByRole("button", { name: "Select area", exact: true }).waitFor();
@@ -54,7 +54,8 @@ try {
   assert.ok(plots > 0);
 
   await stopLauncher(launcher.child);
-  await page.locator(".local-server-banner").getByText("Trace stopped running").waitFor({ timeout: 12000 });
+  await page.getByRole("alert").getByText("Trace stopped running").waitFor({ timeout: 12000 });
+  await page.getByRole("button", { name: "Reload page", exact: true }).waitFor();
   await page.getByText("Stopped", { exact: true }).first().waitFor({ timeout: 12000 });
   assert.equal(await page.locator("polygon[role=button]").count(), plots);
   assert.equal(await page.getByRole("button", { name: "Stopped", exact: true }).isDisabled(), true);
@@ -74,7 +75,7 @@ try {
       return false;
     }
   }, url + "/api/local-health", { timeout: 20000 });
-  await page.locator(".local-server-banner").waitFor({ state: "hidden", timeout: 12000 });
+  await page.getByRole("alert").filter({ hasText: "Trace stopped running" }).waitFor({ state: "hidden", timeout: 12000 });
   await page.getByText("Running locally").waitFor();
   assert.equal(await page.locator("polygon[role=button]").count(), plots);
   console.log("Local server stop and restart checks passed.");
