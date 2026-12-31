@@ -1,5 +1,6 @@
 "use client";
 
+import { CircleAlert } from "lucide-react";
 import { useEffect, useSyncExternalStore } from "react";
 
 const APP_NAME = "Trace";
@@ -17,12 +18,12 @@ const TEXT: Record<Locale, { title: string; body: string; reload: string }> = {
   },
   es: {
     title: `${APP_NAME} dejó de ejecutarse`,
-    body: `Se cerró la ventana de terminal que ejecuta ${APP_NAME}, así que esta página ya no puede procesar archivos. Abre la carpeta de ${APP_NAME} y ejecuta \`bash start.sh\` (macOS) o \`Start.cmd\` (Windows), luego vuelve a cargar esta página.`,
+    body: `Se cerró la ventana de terminal que ejecuta ${APP_NAME}, así que esta página ya no puede procesar archivos. Abre la carpeta de ${APP_NAME} y ejecuta \`bash start.sh\` (macOS) o \`Start.cmd\` (Windows), luego recarga esta página.`,
     reload: "Recargar página",
   },
   pt: {
     title: `${APP_NAME} parou de executar`,
-    body: `A janela do terminal que executa o ${APP_NAME} foi fechada, então esta página não pode mais processar arquivos. Abra a pasta do ${APP_NAME} e execute \`bash start.sh\` (macOS) ou \`Start.cmd\` (Windows), depois recarregue esta página.`,
+    body: `A janela do terminal que executa ${APP_NAME} foi fechada, então esta página não pode mais processar arquivos. Abra a pasta do ${APP_NAME} e execute \`bash start.sh\` (macOS) ou \`Start.cmd\` (Windows), depois recarregue esta página.`,
     reload: "Recarregar página",
   },
 };
@@ -126,19 +127,18 @@ export function LocalServerStatus() {
 
   if (!halted) return null;
   const text = TEXT[locale];
+  const title = text.title;
+  const body = text.body;
+  const reload = text.reload;
   return (
-    <div className="local-server-banner banner" role="alert">
-      <svg className="local-server-banner-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <circle cx="12" cy="12" r="10" />
-        <line x1="12" y1="8" x2="12" y2="12" />
-        <line x1="12" y1="16" x2="12.01" y2="16" />
-      </svg>
+    <div className="local-server-banner" role="alert">
+      <CircleAlert size={18} aria-hidden />
       <div className="local-server-banner-copy">
-        <strong>{text.title}</strong>
-        <p>{text.body}</p>
+        <strong>{title}</strong>
+        <p>{body}</p>
       </div>
-      <button type="button" className="local-server-banner-reload" onClick={() => location.reload()}>
-        {text.reload}
+      <button type="button" onClick={() => location.reload()}>
+        {reload}
       </button>
     </div>
   );
