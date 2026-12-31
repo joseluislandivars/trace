@@ -236,7 +236,7 @@ export function TraceApp() {
     let firstFrame = true;
     const worker = new Worker(new URL("../workers/preview.worker.ts", import.meta.url));
     previewWorkerRef.current = worker;
-    worker.onmessage = async (event: MessageEvent<null | { type: "progress"; percent: number } | { type: "frame"; blob: Blob; corners: [Position, Position, Position, Position]; percent: number } | { type: "rgba"; preview: { rgba: Uint8Array; width: number; height: number; corners: [Position, Position, Position, Position] }; percent: number }>) => {
+    worker.onmessage = async (event: MessageEvent<null | { type: "progress"; percent: number } | { type: "frame"; blob: Blob; corners: [Position, Position, Position, Position]; percent: number; sourceWidth: number; sourceHeight: number } | { type: "rgba"; preview: { rgba: Uint8Array; width: number; height: number; corners: [Position, Position, Position, Position] }; percent: number; sourceWidth: number; sourceHeight: number }>) => {
       if (previewWorkerRef.current !== worker) return;
       const d = event.data;
       if (!d) {
@@ -252,7 +252,7 @@ export function TraceApp() {
         const url = URL.createObjectURL(d.blob);
         if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
         previewUrlRef.current = url;
-        setPreview({ url, coordinates: d.corners });
+        setPreview({ url, coordinates: d.corners, rasterWidth: d.sourceWidth, rasterHeight: d.sourceHeight });
         setPreviewPct(d.percent >= 100 ? null : d.percent);
         if (firstFrame) {
           firstFrame = false;
@@ -264,7 +264,7 @@ export function TraceApp() {
           if (previewWorkerRef.current !== worker) { URL.revokeObjectURL(url); return; }
           if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
           previewUrlRef.current = url;
-          setPreview({ url, coordinates: d.preview.corners });
+          setPreview({ url, coordinates: d.preview.corners, rasterWidth: d.sourceWidth, rasterHeight: d.sourceHeight });
           setPreviewPct(d.percent >= 100 ? null : d.percent);
           if (firstFrame) {
             firstFrame = false;

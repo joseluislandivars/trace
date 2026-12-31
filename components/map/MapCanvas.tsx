@@ -6,12 +6,15 @@ import { setWorkerUrl, LngLatBounds, Map, ScaleControl, type ImageSource } from 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BASEMAPS, type BasemapId } from "@/components/map/basemaps";
 import type { Position } from "@/lib/geometry";
+import { MAX_RASTER_SCALE, rasterPixelScale, rasterResampling, zoomForPixelScale } from "@/lib/raster-zoom";
 
 setWorkerUrl("/maplibre-gl-worker.mjs");
 
 export type MapOverlayImage = {
   url: string;
   coordinates: [Position, Position, Position, Position];
+  rasterWidth: number;
+  rasterHeight: number;
 };
 
 export type MapFeatureCollection = {
@@ -115,6 +118,29 @@ export function MapCanvas({
   const dragStartPx = useRef<{ x: number; y: number } | null>(null);
   const [dragRect, setDragRect] = useState<ProjectedRect | null>(null);
 
+  const applyRasterView = useCallback((map: Map) => {
+    const img = imageRef.current;
+    if (!img?.rasterWidth) return;
+    const scale = rasterPixelScale(map, img.coordinates, img.rasterWidth);
+    const resampling = rasterResampling(scale);
+    for (const layer of ["trace-mosaic-layer", "mosaic-detail"]) {
+      if (map.getLayer(layer)) map.setPaintProperty(layer, "raster-resampling", resampling);
+    }
+    const root = containerRef.current;
+    if (root) root.dataset.pixelScale = scale.toFixed(3);
+  }, []);
+
+  const applyZoomLimits = useCallback((map: Map) => {
+    const img = imageRef.current;
+    if (!img?.rasterWidth) {
+      map.setMinZoom(0);
+      map.setMaxZoom(22);
+      return;
+    }
+    const scale = rasterPixelScale(map, img.coordinates, img.rasterWidth);
+    if (scale > 0) map.setMaxZoom(zoomForPixelScale(map.getZoom(), scale, MAX_RASTER_SCALE));
+  }, []);
+
   const syncMosaic = useCallback((map: Map) => {
     try {
       const img = imageRef.current;
@@ -122,6 +148,8 @@ export function MapCanvas({
       if (!img) {
         if (map.getLayer("trace-mosaic-layer")) map.removeLayer("trace-mosaic-layer");
         if (src) map.removeSource("trace-mosaic");
+        map.setMinZoom(0);
+        map.setMaxZoom(22);
         return;
       }
       if (src) {
@@ -136,13 +164,15 @@ export function MapCanvas({
           id: "trace-mosaic-layer",
           type: "raster",
           source: "trace-mosaic",
-          paint: { "raster-opacity": 1, "raster-fade-duration": 0 },
+          paint: { "raster-opacity": 1, "raster-fade-duration": 0, "raster-resampling": "linear" },
         }, map.getLayer("measure-fill") ? "measure-fill" : undefined);
       }
+      applyZoomLimits(map);
+      applyRasterView(map);
     } catch {
       // Style may still be initializing; load/style.load will retry.
     }
-  }, []);
+  }, [applyRasterView, applyZoomLimits]);
 
   const reproject = useCallback(() => {
     const map = mapRef.current;
@@ -206,14 +236,25 @@ export function MapCanvas({
     map.on("load", sync);
     map.on("style.load", sync);
     map.on("move", reproject);
-    map.on("zoom", reproject);
+    map.on("zoom", () => { reproject(); applyRasterView(map); });
+    map.on("moveend", () => applyRasterView(map));
     map.on("resize", reproject);
 
+    const forwardWheel = (event: WheelEvent) => {
+      const canvas = map.getCanvas();
+      if (event.composedPath().includes(canvas)) return;
+      event.preventDefault();
+      canvas.dispatchEvent(new WheelEvent("wheel", event));
+    };
+    el.parentElement?.addEventListener("wheel", forwardWheel, { passive: false });
+
     return () => {
+      el.parentElement?.removeEventListener("wheel", forwardWheel);
       map.remove();
       mapRef.current = null;
       scaleRef.current = null;
     };
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -262,11 +303,18 @@ export function MapCanvas({
     const padding = mobile
       ? { top: 72, right: 18, bottom: Math.min(window.innerHeight - 95, window.innerHeight - (sheet?.top ?? 0) + 85), left: 18 }
       : { top: 64, right: 514, bottom: 74, left: 74 };
-    map.fitBounds(bounds, { bearing: features.features.length ? map.getBearing() : 0, padding, duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 350, maxZoom: 22 });
+    const fit = () => {
+      const camera = map.cameraForBounds(bounds, { padding });
+      if (camera?.zoom != null) map.setMinZoom(camera.zoom);
+    };
+    map.once("moveend", fit);
+    map.fitBounds(bounds, { bearing: features.features.length ? map.getBearing() : 0, padding, duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 350, maxZoom: map.getMaxZoom() });
+    if (!map.isMoving()) fit();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fitKey]);
 
   const rotation = useRef<{ y: number; id: number } | null>(null);
+  const polyDrag = useRef<{ key: string; x: number; y: number; moved: boolean; wholeRow: boolean } | null>(null);
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const map = mapRef.current;
     if (!map || !e.isPrimary || measuring) return;
@@ -372,9 +420,28 @@ export function MapCanvas({
             onKeyDown={e => {
               if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onSelect(p.key, e.shiftKey); }
             }}
-            onClick={(e) => {
+            onPointerDown={(e) => {
+              if (measuring || e.button !== 0) return;
               e.stopPropagation();
-              onSelect(p.key, e.shiftKey);
+              e.currentTarget.setPointerCapture(e.pointerId);
+              polyDrag.current = { key: p.key, x: e.clientX, y: e.clientY, moved: false, wholeRow: e.shiftKey };
+            }}
+            onPointerMove={(e) => {
+              const drag = polyDrag.current;
+              const map = mapRef.current;
+              if (!drag || drag.key !== p.key || !map) return;
+              const dx = e.clientX - drag.x;
+              const dy = e.clientY - drag.y;
+              if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+              drag.moved = true;
+              drag.x = e.clientX;
+              drag.y = e.clientY;
+              map.panBy([-dx, -dy], { duration: 0 });
+            }}
+            onPointerUp={() => {
+              const drag = polyDrag.current;
+              polyDrag.current = null;
+              if (drag && drag.key === p.key && !drag.moved) onSelect(drag.key, drag.wholeRow);
             }}
           />
         ))}

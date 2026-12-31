@@ -14,7 +14,7 @@ Pause after zooming in to see a sharper window on compatible 8-bit RGB GeoTIFFs.
 
 ## Run locally
 
-[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.6/trace-1.2.6.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
+[Download Trace for macOS or Windows](https://github.com/joseluislandivars/trace/releases/download/v1.2.7/trace-1.2.7.zip) and extract the ZIP. The first launch needs internet to set up Node.js 24 and its packages. Use a desktop or laptop for large files.
 
 - On Windows, double-click `Start.cmd`.
 - On macOS, open Terminal in the extracted folder and run `bash start.sh`.
@@ -112,4 +112,4 @@ Developed by **Jose L. Landivar Scott**. Trace is a personal project and is not 
 
 ## How to cite
 
-Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.6) (v1.2.6). Software. See [CITATION.cff](CITATION.cff).
+Jose L. Landivar Scott (2026). [Trace](https://github.com/joseluislandivars/trace/releases/tag/v1.2.7) (v1.2.7). Software. See [CITATION.cff](CITATION.cff).
